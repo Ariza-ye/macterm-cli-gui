@@ -38,13 +38,21 @@ Configure the **Enable Agent GUI** toggle, **New Conversation** and **Show Termi
 
 Pi stores the conversation. Macterm reads the current branch from Pi and receives updates over a local socket. If the connection closes, the pane shows the terminal. If you quit and start Macterm again, the extension registers again when it finds the app's agent registration socket.
 
-## ACP agents (OpenCode, Antigravity, and others)
+## ACP agents
 
-Macterm bundles `macterm-acp` and enables automatic command interception by default for local `zsh`, `bash`, and `fish` panes (requires Node.js 22 or later). When you run bare `agy` or `opencode` (or with `--conversation ID`) in a local pane in a main window, Macterm opens the native Agent GUI automatically. Other arguments and non-interactive runs pass through to the original command.
+Macterm bundles `macterm-acp` and enables automatic command interception by default for local `zsh`, `bash`, and `fish` panes (requires Node.js 22 or later). Run `agy`, `opencode`, or `codex` in a local pane in a main window to open the Agent GUI. You can also pass `--conversation ID`. Other arguments and non-interactive runs pass through to the original command.
 
 Manage the toggle and custom ACP interception rules in **Settings → Agents**. To bypass interception for one command, run `MACTERM_NO_AGENT_GUI=1 agy` or `command agy`.
 
-You can also run the bridge scripts directly from this repository:
+You can also run the bridge scripts directly from this repository.
+
+### Codex
+
+1. Run `npm install -g @agentclientprotocol/codex-acp`.
+2. If needed, sign in with `codex login`.
+3. Run `codex` in a local Macterm pane. If `codex-acp` is not on `PATH`, Macterm runs the original `codex` command.
+
+To open the bridge directly, run `scripts/integrations/macterm-acp codex` in the pane.
 
 ### OpenCode
 

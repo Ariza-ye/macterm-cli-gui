@@ -36,7 +36,7 @@ struct AgentInterceptStoreTests {
 
         let store = AgentInterceptStore(directory: dir)
         #expect(store.enabled)
-        #expect(store.rules.map(\.command) == ["agy", "opencode"])
+        #expect(store.rules.map(\.command) == ["agy", "opencode", "codex"])
 
         #expect(store.addCustomRule(command: "claude-acp", displayName: "Claude ACP", acpCommandLine: "npx claude-acp --stdio"))
         #expect(!store.addCustomRule(command: "claude-acp", displayName: "Dup", acpCommandLine: "npx claude-acp"))
@@ -49,15 +49,39 @@ struct AgentInterceptStoreTests {
 
         let reloaded = AgentInterceptStore(directory: dir)
         #expect(!reloaded.enabled)
-        #expect(reloaded.rules.map(\.command) == ["agy", "opencode", "claude"])
+        #expect(reloaded.rules.map(\.command) == ["agy", "opencode", "codex", "claude"])
 
         reloaded.removeCustomRule(id: added.id)
-        #expect(reloaded.rules.map(\.command) == ["agy", "opencode"])
+        #expect(reloaded.rules.map(\.command) == ["agy", "opencode", "codex"])
 
         // Built-in rules cannot be removed.
         let builtInID = try #require(reloaded.rules.first?.id)
         reloaded.removeCustomRule(id: builtInID)
-        #expect(reloaded.rules.count == 2)
+        #expect(reloaded.rules.count == 3)
+    }
+
+    /// 验证旧配置会获得 Codex 规则，并保留用户已有的同名规则。
+    @Test(arguments: [false, true])
+    func migratesCodexPreset(hasCustomRule: Bool) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macterm-intercept-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let custom = AgentInterceptRule(
+            id: UUID(), command: "codex", displayName: "Custom Codex",
+            enabled: false, kind: .acp(commandLine: "custom-codex-acp")
+        )
+        var legacy = AgentInterceptConfig.default
+        legacy.rules.removeAll { $0.command == "codex" }
+        if hasCustomRule {
+            legacy.rules.append(custom)
+        }
+        try JSONEncoder().encode(legacy).write(to: dir.appendingPathComponent("agent-intercept.json"))
+
+        let codexRules = AgentInterceptStore(directory: dir).rules.filter { $0.command == "codex" }
+        let expected = hasCustomRule ? custom : try #require(AgentInterceptRule.builtInDefaults.first { $0.command == "codex" })
+        #expect(codexRules == [expected])
     }
 
     @Test
@@ -75,6 +99,8 @@ struct AgentInterceptStoreTests {
             #expect(content.hasPrefix("# macterm-intercept-rev:"))
             #expect(content.contains("agy"))
             #expect(content.contains("opencode"))
+            #expect(content.contains("'codex-acp'"))
+            #expect(content.contains("\"$_macterm_bridge\" 'codex'") || content.contains("\"$__macterm_bridge\" 'codex'"))
             #expect(content.contains("my-agent"))
         }
 

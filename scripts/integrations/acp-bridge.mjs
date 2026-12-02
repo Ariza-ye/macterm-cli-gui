@@ -29,6 +29,14 @@ export const PRESETS = {
         prompt: "opencode> ",
         clientName: "Macterm",
     },
+    codex: {
+        provider: "Codex",
+        name: "Codex",
+        command: "codex-acp",
+        args: [],
+        prompt: "codex> ",
+        clientName: "Macterm",
+    },
 };
 
 export function clean(text) {

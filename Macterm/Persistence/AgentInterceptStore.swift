@@ -10,11 +10,13 @@ struct AgentInterceptRule: Codable, Identifiable, Equatable {
     enum Preset: String, Codable, CaseIterable {
         case agy
         case opencode
+        case codex
 
         var defaultID: UUID {
             switch self {
             case .agy: UUID(uuid: (0xA6, 0xE7, 0xB0, 0xD1, 0x1F, 0x2E, 0x4A, 0x3B, 0x9C, 0x4D, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01))
             case .opencode: UUID(uuid: (0xA6, 0xE7, 0xB0, 0xD1, 0x1F, 0x2E, 0x4A, 0x3B, 0x9C, 0x4D, 0x10, 0x00, 0x00, 0x00, 0x00, 0x02))
+            case .codex: UUID(uuid: (0xA6, 0xE7, 0xB0, 0xD1, 0x1F, 0x2E, 0x4A, 0x3B, 0x9C, 0x4D, 0x10, 0x00, 0x00, 0x00, 0x00, 0x03))
             }
         }
 
@@ -24,6 +26,7 @@ struct AgentInterceptRule: Codable, Identifiable, Equatable {
             switch self {
             case .agy: "Antigravity"
             case .opencode: "OpenCode"
+            case .codex: "Codex"
             }
         }
 
@@ -31,10 +34,16 @@ struct AgentInterceptRule: Codable, Identifiable, Equatable {
             switch self {
             case .agy: "agy acp --stdio"
             case .opencode: "opencode acp"
+            case .codex: "codex-acp"
             }
         }
 
-        var executableName: String { rawValue }
+        var executableName: String {
+            switch self {
+            case .agy, .opencode: rawValue
+            case .codex: "codex-acp"
+            }
+        }
     }
 
     enum Kind: Codable, Equatable {
@@ -498,6 +507,7 @@ final class AgentInterceptStore {
         writeShellScripts()
     }
 
+    /// 载入已保存的规则，并补齐未被自定义规则占用的内置命令。
     private static func loadConfig(from url: URL) -> AgentInterceptConfig {
         guard let data = try? Data(contentsOf: url),
               var decoded = try? JSONDecoder().decode(AgentInterceptConfig.self, from: data)
@@ -508,9 +518,10 @@ final class AgentInterceptStore {
             if case let .preset(preset) = rule.kind { return preset }
             return nil
         })
+        let existingCommands = Set(decoded.rules.map(\.command))
         let missing = AgentInterceptRule.builtInDefaults.filter { rule in
-            if case let .preset(preset) = rule.kind { return !existingPresets.contains(preset) }
-            return false
+            guard case let .preset(preset) = rule.kind else { return false }
+            return !existingPresets.contains(preset) && !existingCommands.contains(rule.command)
         }
         if !missing.isEmpty {
             decoded.rules.insert(contentsOf: missing, at: 0)
