@@ -2972,22 +2972,6 @@
         }
       }
     },
-    "Code" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "코드"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "代码"
-          }
-        }
-      }
-    },
     "Code font" : {
       "localizations" : {
         "ko" : {
@@ -3422,22 +3406,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拷贝"
-          }
-        }
-      }
-    },
-    "Copy Code" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "코드 복사"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "拷贝代码"
           }
         }
       }

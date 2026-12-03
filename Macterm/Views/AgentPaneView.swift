@@ -1539,7 +1539,7 @@ private struct AgentTranscript: View {
                 }
                 .font(appearance.captionFont(weight: .semibold))
                 if !row.text.isEmpty {
-                    AgentMarkdownView(source: row.text, appearance: appearance)
+                    AgentMarkdownView(source: row.text, appearance: appearance, isStreaming: isStreaming)
                 }
                 if !attachments.isEmpty {
                     AgentMessageAttachmentsView(
