@@ -6,6 +6,10 @@ import Testing
 /// difference is the whole bug behind #377.
 @MainActor
 struct FocusRestorationTests {
+    private final class AgentKeyWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
     private func makePane() -> Pane {
         Pane(projectPath: NSTemporaryDirectory(), projectID: UUID())
     }
@@ -48,6 +52,43 @@ struct FocusRestorationTests {
         window.contentView?.addSubview(view)
         await settle { window.firstResponder === view }
         #expect(window.firstResponder === view)
+    }
+
+    @Test
+    func focusing_an_agent_pane_keeps_a_selection_in_its_transcript() {
+        let pane = makePane()
+        let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(UUID()))
+        let terminal = surface.ensureNSView()
+        let window = AgentKeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer {
+            window.close()
+            SurfaceRegistry.shared.destroySurfaces(of: pane)
+        }
+        let input = NSTextView()
+        let transcript = NSView()
+        let text = NSTextView()
+        transcript.addSubview(text)
+        window.contentView?.addSubview(terminal)
+        window.contentView?.addSubview(input)
+        window.contentView?.addSubview(transcript)
+        let focus = AgentPaneFocus()
+        focus.input = input
+        focus.transcript = transcript
+        terminal.agentPaneFocus = focus
+        window.makeFirstResponder(text)
+        #expect(window.firstResponder === text)
+        FocusRestoration.restoreFocusWhenAttached(surface)
+        #expect(window.firstResponder === text)
+        window.makeFirstResponder(window)
+        FocusRestoration.restoreFocusWhenAttached(surface)
+        #expect(window.firstResponder === input)
+        terminal.agentPaneFocus = nil
+        FocusRestoration.restoreFocusWhenAttached(surface)
+        #expect(window.firstResponder === terminal)
     }
 
     /// The counterpart contract: a caller that names the window itself means

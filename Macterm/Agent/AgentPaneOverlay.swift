@@ -14,6 +14,7 @@ final class AgentPaneOverlayController {
     let focus = AgentPaneFocus()
     private weak var displayedAgent: AgentBridge?
     private var overlay: NSHostingView<AgentPaneView>?
+    private var transcriptController: AgentTranscriptController?
     private var forceFocusRestore = false
 
     func reattach(in host: NSView, above scroll: SurfaceScrollView) {
@@ -46,15 +47,27 @@ final class AgentPaneOverlayController {
             forceFocusRestore = false
             let restoresFocus = configuration.focused && host.window?.isKeyWindow == true
                 && (forcedFocusRestore || responder === terminal || focusedOverlay || opensFromTerminal)
+            let hidesActiveAgent = agent == nil
+                && displayedAgent != nil
+                && displayedAgent?.isExiting == false
+                && AgentRegistry.shared.bridge(for: surface.pane) === displayedAgent
+            if !hidesActiveAgent {
+                transcriptController?.detach()
+                surface.detachAgentTranscript()
+                transcriptController = nil
+            }
             overlay?.removeFromSuperview()
             overlay = nil
             displayedAgent = agent
             if let agent, let windowID = surface.windowID {
+                let transcriptController = surface.agentTranscript(for: agent)
+                self.transcriptController = transcriptController
                 let onFocus = configuration.onFocus
                 let hosting = NSHostingView(rootView: AgentPaneView(
                     bridge: agent,
                     surface: surface,
                     focus: focus,
+                    transcriptController: transcriptController,
                     showTerminal: { [weak self, weak agent] in
                         self?.forceFocusRestore = true
                         onFocus()
@@ -77,6 +90,14 @@ final class AgentPaneOverlayController {
                     FocusRestoration.restoreFocusWhenAttached(surface)
                 }
             }
+        }
+        if agent == nil, let existing = transcriptController,
+           existing.bridge == nil || existing.bridge?.isExiting == true
+           || AgentRegistry.shared.bridge(for: surface.pane) !== existing.bridge
+        {
+            existing.detach()
+            surface.detachAgentTranscript()
+            transcriptController = nil
         }
         syncFocus(in: host, scroll: scroll)
     }

@@ -12,6 +12,9 @@ Macterm/Resources/*
 # silently keeping the old copy. Per-checkout state, not source.
 .ghosttykit-tag
 
+# Agent transcript dependencies. Static output is covered by Resources above.
+agent-web/node_modules/
+
 build/
 __pycache__/
 .pytest_cache/

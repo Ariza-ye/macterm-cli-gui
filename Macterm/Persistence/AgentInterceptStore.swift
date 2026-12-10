@@ -40,7 +40,8 @@ struct AgentInterceptRule: Codable, Identifiable, Equatable {
 
         var executableName: String {
             switch self {
-            case .agy, .opencode: rawValue
+            case .agy,
+                 .opencode: rawValue
             case .codex: "codex-acp"
             }
         }

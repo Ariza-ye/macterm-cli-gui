@@ -7,6 +7,7 @@ struct AgentPaneView: View {
     @Bindable var bridge: AgentBridge
     let surface: PaneSurface
     let focus: AgentPaneFocus
+    let transcriptController: AgentTranscriptController
     let showTerminal: () -> Void
     let closeAgent: () -> Void
     @State private var previewContext: AgentAttachmentPreviewContext?
@@ -23,22 +24,7 @@ struct AgentPaneView: View {
             VStack(spacing: 0) {
                 header(appearance: appearance)
                 Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
-                AgentTranscript(
-                    conversationID: bridge.conversation,
-                    rows: bridge.displayRows,
-                    agentName: bridge.provider.displayName,
-                    isPendingSend: bridge.pendingSend != nil,
-                    isBusy: bridge.isBusy,
-                    isWaiting: bridge.isWaiting,
-                    hasPendingPermission: !bridge.pendingPermissions.isEmpty,
-                    appearance: appearance,
-                    onPreviewAttachment: { row, attachment in
-                        previewContext = AgentAttachmentPreviewContext(
-                            attachments: row.resolvedAttachments,
-                            selectedID: attachment.id
-                        )
-                    }
-                )
+                transcript(appearance: appearance)
                 if let permission = bridge.pendingPermissions.first {
                     AgentPermissionCard(
                         request: permission,
@@ -87,6 +73,50 @@ struct AgentPaneView: View {
                 )
             }
         )
+    }
+
+    @ViewBuilder
+    private func transcript(appearance: AgentAppearance) -> some View {
+        let previewBinding = $previewContext
+        let dropTargetBinding = $isDropTargeted
+        let bridge = bridge
+        let surface = surface
+        let focus = focus
+        let preview: (AgentBridge.Row, AgentAttachment) -> Void = { row, attachment in
+            previewBinding.wrappedValue = AgentAttachmentPreviewContext(attachments: row.resolvedAttachments, selectedID: attachment.id)
+        }
+        if transcriptController.usesNativeFallback {
+            AgentTranscript(
+                conversationID: bridge.conversation,
+                rows: bridge.displayRows,
+                agentName: bridge.provider.displayName,
+                isPendingSend: bridge.pendingSend != nil,
+                isBusy: bridge.isBusy,
+                isWaiting: bridge.isWaiting,
+                hasPendingPermission: !bridge.pendingPermissions.isEmpty,
+                appearance: appearance,
+                onPreviewAttachment: preview
+            )
+        } else {
+            AgentTranscriptWebView(
+                controller: transcriptController,
+                input: AgentWebInput(bridge: bridge, appearance: appearance),
+                focus: focus,
+                onPreviewAttachment: preview,
+                onFocus: { [weak focus] in focus?.onFocus?() },
+                onDrop: { [weak bridge, weak surface] providers in
+                    guard let bridge, let surface else { return false }
+                    return Self.handleDrop(providers, bridge: bridge, surface: surface)
+                },
+                onPaste: { [weak bridge, weak surface] pasteboard in
+                    guard let bridge, let surface else { return false }
+                    return Self.handlePaste(pasteboard, bridge: bridge, surface: surface)
+                },
+                onDropTargetChange: { targeted in
+                    dropTargetBinding.wrappedValue = targeted
+                }
+            )
+        }
     }
 
     private static func makeGitDiffCLICompletion(
@@ -436,6 +466,7 @@ struct AgentPaneView: View {
             }
         }
         bridge.submit(from: surface)
+        transcriptController.scrollToBottom()
     }
 
     private var resolvedWorkingDirectory: String? {
@@ -495,6 +526,10 @@ struct AgentPaneView: View {
     }
 
     private func handlePaste(_ pasteboard: NSPasteboard) -> Bool {
+        Self.handlePaste(pasteboard, bridge: bridge, surface: surface)
+    }
+
+    private static func handlePaste(_ pasteboard: NSPasteboard, bridge: AgentBridge, surface: PaneSurface) -> Bool {
         guard !surface.isReadOnly, !bridge.isExiting, bridge.pendingSend == nil else { return false }
         switch AgentAttachmentLoader.loadFromPasteboard(pasteboard, existing: bridge.draftAttachments) {
         case .notHandled:
@@ -506,6 +541,10 @@ struct AgentPaneView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        Self.handleDrop(providers, bridge: bridge, surface: surface)
+    }
+
+    private static func handleDrop(_ providers: [NSItemProvider], bridge: AgentBridge, surface: PaneSurface) -> Bool {
         guard !surface.isReadOnly, !bridge.isExiting, bridge.pendingSend == nil else { return false }
         let matching = providers.filter {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
@@ -1288,6 +1327,35 @@ struct AgentTranscriptPagination: Equatable {
         anchorStartID = entryIDs[nextStart]
     }
 
+    mutating func preserveVisibleStart(in entryIDs: [String]) {
+        let start = visibleStartIndex(in: entryIDs)
+        if start < entryIDs.count { anchorStartID = entryIDs[start] }
+    }
+
+    /// Aligns the visible start index so a contiguous tool-call run is never split across a page boundary.
+    func visibleStartIndex(in rows: [AgentBridge.Row]) -> Int {
+        var start = visibleStartIndex(in: rows.map(\.id))
+        while start > 0, start < rows.count, rows[start].kind == .tool, rows[start - 1].kind == .tool {
+            start -= 1
+        }
+        return start
+    }
+
+    mutating func loadMore(in rows: [AgentBridge.Row]) {
+        let currentStart = visibleStartIndex(in: rows)
+        guard currentStart > 0 else { return }
+        var nextStart = max(0, currentStart - pageSize)
+        while nextStart > 0, rows[nextStart].kind == .tool, rows[nextStart - 1].kind == .tool {
+            nextStart -= 1
+        }
+        anchorStartID = rows[nextStart].id
+    }
+
+    mutating func preserveVisibleStart(in rows: [AgentBridge.Row]) {
+        let start = visibleStartIndex(in: rows)
+        if start < rows.count { anchorStartID = rows[start].id }
+    }
+
     mutating func reset() {
         anchorStartID = nil
     }
@@ -1746,6 +1814,7 @@ private struct AgentToolGroup: View {
 @MainActor
 final class AgentPaneFocus {
     weak var input: NSTextView?
+    weak var transcript: NSView?
     var onFocus: (() -> Void)?
 }
 

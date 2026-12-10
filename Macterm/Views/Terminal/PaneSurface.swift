@@ -99,6 +99,25 @@ final class PaneSurface: Identifiable {
     /// split tree reshapes, window hide/show. Not observed.
     @ObservationIgnored
     private var _nsView: GhosttyTerminalNSView?
+    @ObservationIgnored
+    private var _agentTranscript: AgentTranscriptController?
+
+    var agentTranscriptController: AgentTranscriptController? { _agentTranscript }
+
+    /// Keeps transcript state with this host when SwiftUI makes a new container.
+    func agentTranscript(for bridge: AgentBridge) -> AgentTranscriptController {
+        let key = AgentTranscriptHostKey(host: host, paneID: pane.id)
+        if let existing = _agentTranscript, existing.bridge === bridge, existing.key == key { return existing }
+        _agentTranscript?.detach()
+        let controller = AgentTranscriptController(key: key, bridge: bridge)
+        _agentTranscript = controller
+        return controller
+    }
+
+    func detachAgentTranscript() {
+        _agentTranscript?.detach()
+        _agentTranscript = nil
+    }
 
     var nsView: GhosttyTerminalNSView? { _nsView }
 
@@ -238,6 +257,8 @@ final class PaneSurface: Identifiable {
     func destroy(captureSnapshot: Bool = true) {
         if captureSnapshot { captureClosingSnapshot() }
         isDestroyed = true
+        _agentTranscript?.detach()
+        _agentTranscript = nil
         guard let view = _nsView else { return }
         // Null callbacks before destroy so any in-flight ghostty events
         // triggered by destroySurface() itself can't re-enter.
@@ -500,6 +521,19 @@ final class SurfaceRegistry {
         for (id, entry) in entries where entry.pane != nil {
             if entry.surfaces.contains(where: { $0.nsView != nil }) {
                 result.insert(id)
+            }
+        }
+        return result
+    }
+
+    /// All Agent transcript controllers keyed by their `(SurfaceHost, paneID)` identity.
+    func agentTranscriptControllers() -> [AgentTranscriptHostKey: AgentTranscriptController] {
+        var result: [AgentTranscriptHostKey: AgentTranscriptController] = [:]
+        for entry in entries.values where entry.pane != nil {
+            for surface in entry.surfaces {
+                if let controller = surface.agentTranscriptController {
+                    result[controller.key] = controller
+                }
             }
         }
         return result

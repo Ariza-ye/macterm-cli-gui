@@ -67,10 +67,14 @@ targets:
           - "Resources/ghostty"
           - "Resources/terminfo"
           - "Resources/zmx"
+          - "Resources/agent-web"
           - "AppIcon.icon"
           # The maps of the code for agents, not resources.
           - "**/AGENTS.md"
           - "**/CLAUDE.md"
+      - path: Macterm/Resources/agent-web
+        type: folder
+        buildPhase: resources
       # Ghostty resources (themes + shell-integration), downloaded by setup.sh.
       # Folder reference (not the default "group") because the contents are
       # extensionless files Xcode would otherwise skip. Lands at
@@ -199,6 +203,11 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: UserNotifications.framework
+      - sdk: WebKit.framework
+    preBuildScripts:
+      - script: '"${SRCROOT}/scripts/build-agent-web.sh" --check'
+        name: "Check Agent Web Resources"
+        basedOnDependencyAnalysis: false
     postCompileScripts:
       # Copy the session server (built from server/ or downloaded as its
       # prebuilt by setup.sh) into the app bundle at

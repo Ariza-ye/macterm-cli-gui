@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+"$(dirname "${BASH_SOURCE[0]}")/build-agent-web.sh"
+
 FORK_REPO="macterm/ghostty"
 XCFRAMEWORK_DIR="GhosttyKit.xcframework"
 # The pinned macterm/ghostty release supplying BOTH GhosttyKit and the bundled

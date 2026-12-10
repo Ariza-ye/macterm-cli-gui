@@ -10,6 +10,7 @@ swiftformat = "0.61.1"
 swiftlint = "0.63.3"
 xcodegen = "2.45.4"
 xcbeautify = "3.2.1"
+node = "24.22.3"
 
 [settings]
 task.output = "interleave"
@@ -59,6 +60,13 @@ sources = [
   "scripts/build-server.sh",
   "scripts/_lib.sh",
   "server/**/*",
+  "agent-web/src/**/*",
+  "agent-web/index.html",
+  "agent-web/package.json",
+  "agent-web/package-lock.json",
+  "agent-web/vite.config.ts",
+  "agent-web/tsconfig.json",
+  "scripts/build-agent-web.sh",
 ]
 outputs = { auto = true }
 run = """
@@ -69,6 +77,31 @@ run = """
     run_step "Building..." ./scripts/build.sh
   fi
 """
+
+[tasks.web-build]
+description = "Build local Agent transcript resources"
+sources = [
+  "agent-web/src/**/*",
+  "agent-web/index.html",
+  "agent-web/package.json",
+  "agent-web/package-lock.json",
+  "agent-web/vite.config.ts",
+  "agent-web/tsconfig.json",
+  "scripts/build-agent-web.sh",
+]
+outputs = [
+  "Macterm/Resources/agent-web/index.html",
+  "Macterm/Resources/agent-web/assets/*.js",
+  "Macterm/Resources/agent-web/assets/*.css",
+  "Macterm/Resources/agent-web/assets/*.woff2",
+  "build/agent-web-state.json",
+]
+run = "./scripts/build-agent-web.sh"
+
+[tasks.web-test]
+description = "Run Agent transcript frontend unit tests"
+depends = ["web-build"]
+run = "npm --prefix agent-web test"
 
 [tasks.logs]
 description = "Stream live logs from the debug app"

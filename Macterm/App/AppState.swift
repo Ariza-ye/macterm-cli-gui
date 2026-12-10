@@ -1036,6 +1036,9 @@ final class AppState {
     private var hibernationPolicy = SurfaceHibernationPolicy()
 
     @ObservationIgnored
+    private var agentWebViewHibernationPolicy = AgentWebViewHibernationPolicy()
+
+    @ObservationIgnored
     private var lastHibernationSweepAt: Date?
 
     /// Minimum interval between background surface hibernation sweeps.
@@ -1385,6 +1388,43 @@ final class AppState {
         }
         lastHibernationSweepAt = now
         _ = sweepHibernatablePanes(now: now)
+        _ = sweepHibernatableAgentWebViews(now: now)
+    }
+
+    /// Release hidden Agent transcript `WKWebView` instances according to
+    /// `AgentWebViewHibernationPolicy`, keeping each host's pagination and
+    /// reading state intact for instant reconstruction on return.
+    @discardableResult
+    func sweepHibernatableAgentWebViews(now: Date = Date()) -> Int {
+        let controllers = SurfaceRegistry.shared.agentTranscriptControllers()
+        let allKeys = Set(controllers.keys)
+        agentWebViewHibernationPolicy.prune(keeping: allKeys)
+
+        var visibleKeys: Set<AgentTranscriptHostKey> = []
+        var liveKeys: Set<AgentTranscriptHostKey> = []
+        for (key, controller) in controllers {
+            if controller.isVisible {
+                visibleKeys.insert(key)
+            }
+            if controller.hasLiveWebView {
+                liveKeys.insert(key)
+            }
+        }
+        agentWebViewHibernationPolicy.markVisible(visibleKeys, at: now)
+
+        let candidates = agentWebViewHibernationPolicy.candidatesToHibernate(
+            liveKeys: liveKeys,
+            visibleKeys: visibleKeys,
+            at: now
+        )
+        var hibernated = 0
+        for key in candidates where controllers[key]?.hibernateWebView() == true {
+            hibernated += 1
+        }
+        if hibernated > 0 {
+            logger.info("Hibernated \(hibernated, privacy: .public) background Agent transcript web view(s)")
+        }
+        return hibernated
     }
 
     /// Tear down libghostty surfaces of inactive tabs that are safely backed by

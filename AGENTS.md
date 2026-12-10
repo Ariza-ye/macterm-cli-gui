@@ -35,8 +35,9 @@ This file is the map: the build, the architecture, the folders and the conventio
 ## Build & Run
 
 ```bash
-mise install          # Install tools (gh, swiftformat, swiftlint, xcodegen, xcbeautify)
-mise run setup        # Download pre-built GhosttyKit.xcframework + ghostty resources + zmx
+mise install          # Install pinned tools, including Node.js
+mise run setup        # Download terminal resources and build Agent web resources
+mise run web-build    # Build Agent web resources after frontend changes
 mise run run          # Build and launch (debug)
 mise run logs         # Stream live logs from the debug app (--release for release app)
 mise run format       # Auto-fix formatting with swiftformat
@@ -171,7 +172,7 @@ The GUI text is in three String Catalogs: `Macterm/Localizable.xcstrings` (the a
 
 - **The GUI never shows the concept of unloading.** Macterm starts the shells of a project when a window selects it, so the user never loads or unloads a project. There is no action that stops a whole project and keeps its layout: no Unload command, menu item or Settings badge. Remove ends the sessions of a project for good. The CLI keeps the `loaded` field of `project list` (`not loaded` means that no workspace exists yet), because scripts read it.
 - **A pane dims only when it is an unfocused split** (ghostty `unfocused-split-opacity` and `unfocused-split-fill`). No other state dims a pane: not a mirror, not a lost remote pane, not a card of the tab switcher. A dimmed sidebar row is a different thing and can stay.
-- **Use native SwiftUI and AppKit components only**. Accept a native limitation. Do not mimic the behavior.
+- **Use native SwiftUI and AppKit components only**. Accept a native limitation. Do not mimic the behavior. The Agent transcript can use WKWebView with static local resources and no external requests. Keep its native renderer as a fallback. The header, composer, permission cards, and attachment preview stay native.
 - All colors come from `MactermTheme`. Fixed system colors are allowed only for identity labels (`ProjectColor`, `AgentIcon.brandColor`).
 - Put APIs that exist only on Tahoe behind `#available(macOS 26.0, *)`. For controls, also use `WindowAppearance.glassSupported`.
 - Settings text: section headers are Title Case. Controls are in sentence case. Buttons are Title Case. `AppCommand` titles are Title Case.

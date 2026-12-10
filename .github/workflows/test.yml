@@ -151,6 +151,9 @@ jobs:
             derived-debug-xcode${{ steps.setup.outputs.xcode-version }}-${{ hashFiles('GhosttyKit.xcframework/*/Headers/ghostty.h') }}-${{ hashFiles('**/*.swift', 'project.yml') }}-
             derived-debug-xcode${{ steps.setup.outputs.xcode-version }}-${{ hashFiles('GhosttyKit.xcframework/*/Headers/ghostty.h') }}-
 
+      - name: Agent Web Test
+        run: mise run web-test
+
       - name: Test
         run: mise run test --verbose
 

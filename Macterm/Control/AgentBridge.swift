@@ -227,6 +227,10 @@ final class AgentBridge {
     }
 
     private(set) var rows: [Row] = []
+    /// A new value marks a committed transcript, including an accepted empty conversation.
+    private(set) var sessionGeneration: UInt64 = 0
+    private(set) var isReceivingSnapshot = false
+    private(set) var rowRevisions: [String: UInt64] = [:]
     private(set) var configOptions: [ConfigOption] = []
     private(set) var pendingPermissions: [PermissionRequest] = []
     private(set) var conversation: String
@@ -292,6 +296,7 @@ final class AgentBridge {
     private var received = Data()
     private var rowIndices: [String: Int] = [:]
     private var snapshot: [Row]?
+    private var snapshotConversation: String?
     private var isClosed = false
     private var pendingSendText: String?
     private var pendingSendAttachments: [AgentAttachment] = []
@@ -369,6 +374,9 @@ final class AgentBridge {
         guard !isClosed else { return }
         isClosed = true
         isReady = false
+        isReceivingSnapshot = false
+        snapshot = nil
+        snapshotConversation = nil
         pendingSend = nil
         pendingSendText = nil
         pendingSendAttachments = []
@@ -752,12 +760,13 @@ final class AgentBridge {
                     return
                 }
             } else if let next = event.conversation, !next.isEmpty, next.utf8.count <= 256 {
-                conversation = next
+                snapshotConversation = next
             } else {
                 close()
                 return
             }
             snapshot = []
+            isReceivingSnapshot = true
         case .row:
             guard let row = event.row else { return }
             if snapshot != nil {
@@ -772,15 +781,22 @@ final class AgentBridge {
                     rowIndices[row.id] = rows.count
                     rows.append(row)
                 }
+                rowRevisions[row.id, default: 0] &+= 1
             }
         case .snapshotEnd:
             guard let snapshot else { return }
             rows = snapshot
+            if let snapshotConversation { conversation = snapshotConversation }
+            snapshotConversation = nil
+            rowRevisions.removeAll(keepingCapacity: true)
             rowIndices.removeAll(keepingCapacity: true)
             for (index, row) in rows.enumerated() {
                 rowIndices[row.id] = index
+                rowRevisions[row.id] = 1
             }
             self.snapshot = nil
+            isReceivingSnapshot = false
+            sessionGeneration &+= 1
             optimisticUserRow = nil
             if event.permissions == nil {
                 clearPendingPermissions()
@@ -827,7 +843,11 @@ final class AgentBridge {
                 }
                 rows = []
                 rowIndices.removeAll(keepingCapacity: true)
+                rowRevisions.removeAll(keepingCapacity: true)
                 snapshot = nil
+                snapshotConversation = nil
+                isReceivingSnapshot = false
+                sessionGeneration &+= 1
                 optimisticUserRow = nil
                 sendRejected = false
                 configRejected = false

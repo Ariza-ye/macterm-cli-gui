@@ -18,6 +18,7 @@ app                Configs/*
 app                Macterm/*
 app                MactermTests/*
 app                IconRenderer/*
+app                agent-web/*
 app                .github/actions/*
 app                .github/workflows/test.yml
 app                .github/workflows/release.yml

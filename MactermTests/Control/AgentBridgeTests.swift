@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 @testable import Macterm
 import Testing
+import WebKit
 
 @MainActor
 struct AgentBridgeTests {
@@ -628,6 +629,8 @@ struct AgentBridgeTests {
         try writeFrame(["type": "snapshotEnd", "busy": false, "waiting": false, "configOptions": initialConfig], to: peerFD)
 
         try await waitUntil { bridge.isReady && bridge.rows.count == 2 }
+        #expect(bridge.sessionGeneration == 1)
+        #expect(bridge.rowRevisions["a1"] == 1)
         bridge.draft = "Unsent prompt"
 
         // Accepted new conversation clears rows, updates conversation ID and config, and keeps unsent draft.
@@ -681,9 +684,16 @@ struct AgentBridgeTests {
         #expect(bridge.rows.count == 1)
 
         // Terminal-initiated /new pushes a snapshot with a new conversation ID after ready.
+        let generation = bridge.sessionGeneration
         try writeFrame(["type": "snapshot", "conversation": "conv-3"], to: peerFD)
+        try await waitUntil { bridge.isReceivingSnapshot }
+        #expect(bridge.conversation == "conv-2")
+        #expect(bridge.rows.count == 1)
+        #expect(bridge.sessionGeneration == generation)
         try writeFrame(["type": "snapshotEnd", "busy": false, "waiting": false, "configOptions": initialConfig], to: peerFD)
         try await waitUntil { bridge.conversation == "conv-3" && bridge.rows.isEmpty }
+        #expect(bridge.sessionGeneration == generation + 1)
+        #expect(!bridge.isReceivingSnapshot)
         #expect(bridge.modelOption?.currentValue == "gemini-4-neon")
     }
 
@@ -1545,6 +1555,174 @@ struct AgentBridgeTests {
             }
             return response
         }.value
+    }
+
+    @Test
+    func web_transcripts_keep_hosts_separate_and_revoke_old_attachments() async throws {
+        let (_, registry, appState, projectStore) = makeHandler()
+        let pane = try seedPane(appState, projectStore)
+        let (path, serverFD, cleanup) = try makeListeningBridgeSocket(prefix: "agent")
+        defer {
+            registry.disconnect(pane: pane)
+            SurfaceRegistry.shared.destroySurfaces(of: pane)
+            cleanup()
+        }
+        let bridge = AgentBridge(provider: .pi, path: path, conversation: "web-1", token: UUID(), windowID: nil, registry: registry)
+        registry.bind(bridge, toSession: pane.sessionName)
+        let peer = try await acceptClient(on: serverFD)
+        defer { close(peer) }
+        _ = try await readLine(from: peer)
+        try writeFrame(["type": "snapshot", "conversation": "web-1"], to: peer)
+        for index in 0 ..< 70 {
+            try writeFrame([
+                "type": "row",
+                "row": ["id": "row-\(index)", "kind": "assistant", "text": "Paragraph \(index)\n\n```swift\nlet count = \(index)\n```"],
+            ], to: peer)
+        }
+        try writeFrame([
+            "type": "row",
+            "row": [
+                "id": "image-row", "kind": "user", "text": "Image",
+                "attachments": [["id": "image", "kind": "image", "name": "test.png", "mimeType": "image/png", "data": "aGVsbG8="]],
+            ],
+        ], to: peer)
+        try writeFrame(["type": "snapshotEnd", "busy": true, "waiting": false], to: peer)
+        try await waitUntil { bridge.isReady && bridge.rows.count == 71 }
+        let input = AgentWebInput(bridge: bridge, appearance: .default)
+        let firstSurface = SurfaceRegistry.shared.surface(for: pane, in: .window(UUID()))
+        let secondSurface = SurfaceRegistry.shared.surface(for: pane, in: .window(UUID()))
+        let first = firstSurface.agentTranscript(for: bridge)
+        let second = secondSurface.agentTranscript(for: bridge)
+        #expect(first === firstSurface.agentTranscript(for: bridge))
+        #expect(first !== second)
+        first.update(input)
+        second.update(input)
+        let a = first.makeWebView()
+        let b = second.makeWebView()
+        let windows = [a, b].map { web in
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 780),
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = web
+            return window
+        }
+        defer {
+            first.detach()
+            second.detach()
+            windows.forEach { $0.close() }
+        }
+        first.setVisible(true)
+        second.setVisible(true)
+        try await waitUntil(timeout: .seconds(20)) {
+            (a.alphaValue == 1 && b.alphaValue == 1) || first.usesNativeFallback || second.usesNativeFallback
+        }
+        try #require(!first.usesNativeFallback && !second.usesNativeFallback)
+        let former = AgentTranscriptContainer()
+        former.controller = first
+        windows[0].contentView = former
+        let replacement = AgentTranscriptContainer()
+        replacement.controller = first
+        windows[0].contentView = replacement
+        AgentTranscriptWebView.dismantleNSView(former, coordinator: ())
+        #expect(first.webView === a)
+        #expect(a.superview === replacement)
+        #expect(try await webString(a, "return String(document.querySelectorAll('article[data-row-id]').length)") == "30")
+        #expect(try await webString(b, "return String(document.querySelectorAll('article[data-row-id]').length)") == "30")
+        _ = try await webString(a, "document.querySelector('.history-control button').click(); return 'ok'")
+        try await waitUntil { first.pagination.anchorStartID != nil }
+        try await waitForWeb(a, "String(document.querySelectorAll('article[data-row-id]').length)", equals: "60")
+        #expect(try await webString(b, "return String(document.querySelectorAll('article[data-row-id]').length)") == "30")
+        #expect(second.pagination.anchorStartID == nil)
+        for index in 0 ..< 2 {
+            try writeFrame([
+                "type": "row",
+                "row": ["id": "tool-\(index)", "kind": "tool", "name": "Read", "status": "completed", "text": "Tool output"],
+            ], to: peer)
+        }
+        try await waitUntil { bridge.rows.count == 73 }
+        first.update(AgentWebInput(bridge: bridge, appearance: .default))
+        second.update(AgentWebInput(bridge: bridge, appearance: .default))
+        try await waitForWeb(a, "String(!!document.querySelector('.tool-group'))", equals: "true")
+        try await waitForWeb(b, "String(!!document.querySelector('.tool-group'))", equals: "true")
+        _ = try await webString(a, "document.querySelector('.tool-summary').click(); return 'ok'")
+        try await waitUntil { first.viewState.expandedToolGroupIds.contains("tool-0") }
+        #expect(try await webString(b, "return String(document.querySelector('.tool-group').open)") == "false")
+        #expect(second.viewState.expandedToolGroupIds.isEmpty)
+
+        let handler = AgentWebSchemeHandler(resourceRoot: nil)
+        let token = handler.authorize(bridge, generation: bridge.sessionGeneration)
+        let attachmentURL = try #require(URL(string: "macterm-agent://attachment/\(token)/image-row/image"))
+        #expect(handler.resource(for: attachmentURL)?.data == Data("hello".utf8))
+        let other = AgentWebSchemeHandler(resourceRoot: nil)
+        _ = other.authorize(bridge, generation: bridge.sessionGeneration)
+        #expect(other.resource(for: attachmentURL) == nil)
+        var focusCount = 0
+        first.onFocus = { focusCount += 1 }
+        _ = try await webString(
+            a,
+            """
+            window.webkit.messageHandlers.mactermAgent.postMessage({
+                type: 'focusPane', instanceId: 'expired', sessionGeneration: 1
+            });
+            return 'ok';
+            """
+        )
+        _ = try await webString(
+            a,
+            "document.querySelector('main').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true})); return 'ok'"
+        )
+        try await waitUntil { focusCount == 1 }
+
+        try writeFrame(["type": "snapshot", "conversation": "web-2"], to: peer)
+        try await waitUntil { bridge.isReceivingSnapshot }
+        #expect(handler.resource(for: attachmentURL) == nil)
+        try writeFrame(
+            ["type": "row", "row": [
+                "id": "new",
+                "kind": "assistant",
+                "text": "<script>window.__xss=1</script>\n\n[bad](javascript:alert(1))",
+            ]],
+            to: peer
+        )
+        try writeFrame(["type": "snapshotEnd", "busy": false, "waiting": false], to: peer)
+        try await waitUntil { bridge.conversation == "web-2" }
+        first.update(AgentWebInput(bridge: bridge, appearance: .default))
+        second.update(AgentWebInput(bridge: bridge, appearance: .default))
+        try await waitForWeb(a, "String(document.querySelectorAll('article[data-row-id]').length)", equals: "1")
+        #expect(try await webString(a, "return String(window.__xss === undefined && !document.querySelector('a[href^=javascript]'))") ==
+            "true")
+        #expect(first.pagination.anchorStartID == nil)
+        #expect(handler.resource(for: attachmentURL) == nil)
+
+        first.webViewWebContentProcessDidTerminate(a)
+        first.webViewWebContentProcessDidTerminate(a)
+        first.webViewWebContentProcessDidTerminate(a)
+        #expect(first.usesNativeFallback)
+        #expect(first.webView == nil)
+        #expect(second.webView === b)
+    }
+
+    private func waitForWeb(_ web: WKWebView, _ expression: String, equals expected: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try await webString(web, "return \(expression)") != expected {
+            if ContinuousClock.now >= deadline { throw POSIXError(.ETIMEDOUT) }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func webString(_ web: WKWebView, _ script: String) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            web.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
+                switch result {
+                case let .success(value): continuation.resume(returning: value as? String ?? "")
+                case let .failure(error): continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     private func waitUntil(timeout: Duration = .seconds(3), condition: @MainActor () -> Bool) async throws {

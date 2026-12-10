@@ -1,0 +1,25 @@
+{
+  "name": "macterm-agent-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "npm@11.19.1",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "highlight.js": "11.12.0",
+    "katex": "0.19.1",
+    "markdown-it": "15.0.3",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@types/katex": "0.16.8",
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
+  }
+}

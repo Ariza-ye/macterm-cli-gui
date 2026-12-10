@@ -22,7 +22,11 @@ Download the build files:
 mise run setup
 ```
 
-`mise install` installs the pinned tools: `gh`, `swiftformat`, `swiftlint`, `xcodegen` and `xcbeautify`. `mise run setup` downloads the pre-built `GhosttyKit.xcframework` and the bundled ghostty resources. Git ignores these build files. **Run `mise run setup` in every new checkout, including a git worktree.** The app does not build without it.
+`mise install` installs the pinned tools: `gh`, `swiftformat`, `swiftlint`, `xcodegen`, `xcbeautify`, and Node.js. `mise run setup` downloads the pre-built `GhosttyKit.xcframework` and the bundled ghostty resources. It also builds the local Agent web resources. Git ignores these build files. **Run `mise run setup` in every new checkout, including a git worktree.** The app does not build without it.
+
+The Agent transcript frontend is in `agent-web/`. Node.js and npm are build tools only. The app uses the system WebKit framework at runtime. After you change a frontend file, run `mise run web-build` before you build in Xcode. The Xcode build checks for missing or stale web resources and stops with this command if they need a build. The command-line build scripts prepare these resources with `scripts/setup.sh` before XcodeGen runs.
+
+Run the frontend tests with `npm --prefix agent-web test`. To use the native transcript for diagnosis, set `MACTERM_AGENT_NATIVE_TRANSCRIPT=1` before you start the app. The app also uses this fallback if web content fails repeatedly.
 
 For a tour of the code and the architecture, read [CLAUDE.md](CLAUDE.md).
 

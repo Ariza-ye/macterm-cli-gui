@@ -2,6 +2,17 @@
 
 This file loads when you work in `Macterm/Views/`. The root `AGENTS.md` has the build, the architecture and the conventions.
 
+The Agent transcript uses WKWebView for rich text. Load only static local resources and keep the native transcript as a fallback. Keep the header, composer, permission cards, and attachment preview in SwiftUI and AppKit.
+
+## Agent transcript
+
+- `PaneSurface.agentTranscript(for:)` owns one controller for each host and pane. A replaced SwiftUI container must keep the same web view and reading state.
+- `AgentTranscriptController` sends one batch at a time. Hidden hosts stop sending updates. `AgentWebViewHibernationPolicy` releases idle hidden web views through `hibernateWebView()` while keeping pagination and reading state. A detached overlay releases its web view and invalidates attachment access.
+- `AgentBridge.sessionGeneration` changes after a complete snapshot or an accepted new conversation. Never publish a partial snapshot to the web view.
+- `AgentWebSchemeHandler` serves bundle resources and attachments from the active conversation only. Keep raw HTML and external image requests disabled.
+- `FocusRestoration` keeps focus in the transcript when the user selects text. The composer remains the initial focus target.
+- Set MACTERM_AGENT_NATIVE_TRANSCRIPT=1 before you start the app to use the native transcript.
+
 ## Tab switcher previews (#344)
 
 When you hold the Recent Tab chord, `TabSwitcherOverlay` shows one card for each tab in the cycle (`TabCycler.order`, limited by `Preferences.recentTabCandidates`). Each card is a mosaic of `PanePreview`s.

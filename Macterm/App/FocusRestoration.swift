@@ -103,6 +103,11 @@ enum FocusRestoration {
         if let window, let view = find(window), view.window === window {
             if let agent = view.agentPaneFocus {
                 guard window.isKeyWindow else { return }
+                if let transcript = agent.transcript, let responder = window.firstResponder as? NSView,
+                   responder.isDescendant(of: transcript)
+                {
+                    return
+                }
                 if let input = agent.input, input.window === window {
                     window.makeFirstResponder(input)
                     return

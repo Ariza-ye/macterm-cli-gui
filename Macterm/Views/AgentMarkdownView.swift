@@ -17,9 +17,11 @@ struct AgentMarkdownView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
-                guard let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-                      case .allow = UntrustedURL(url.absoluteString).decision
-                else { return .discarded }
+                guard let target = AgentTranscriptController.safeOpenTarget(for: url) else { return .discarded }
+                if target != url {
+                    NSWorkspace.shared.open(target)
+                    return .handled
+                }
                 return .systemAction
             })
             .task(id: config) {
