@@ -889,6 +889,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appState.performWhenRestored { appState.extensionAutoUpdater.start() }
         }
         RemoteHosts.shared.pane = { [weak appState] in appState?.remotePane(session: $0) }
+        if SessionClient.liveBypass == nil {
+            Task { [weak appState] in
+                await LocalSessions.shared.setSessionEventFeed { [weak appState] event in
+                    appState?.handleLocalSessionEvent(event)
+                }
+            }
+        }
         let handler = ControlHandler(appState: appState, projectStore: projectStore)
         controlHandler = handler
         controlServer.attach { raw, peer in await handler.handle(raw, peerPID: peer) }

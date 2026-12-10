@@ -233,9 +233,10 @@ final class PaneSurface: Identifiable {
     private(set) var isDestroyed = false
 
     /// Tear down the ghostty surface and null out callbacks. Safe to call
-    /// more than once.
-    func destroy() {
-        captureClosingSnapshot()
+    /// more than once. Pass `captureSnapshot: false` when hibernating so
+    /// tearing down a background surface does not allocate a full-frame image.
+    func destroy(captureSnapshot: Bool = true) {
+        if captureSnapshot { captureClosingSnapshot() }
         isDestroyed = true
         guard let view = _nsView else { return }
         // Null callbacks before destroy so any in-flight ghostty events
@@ -355,9 +356,10 @@ final class SurfaceRegistry {
     /// when the pane has none, so the list is never empty. Makes no view.
     func surfaces(of pane: Pane) -> [PaneSurface] {
         if let existing = entries[pane.id]?.surfaces, !existing.isEmpty { return existing }
+        let previouslyBuilt = entries[pane.id]?.hasBuiltView ?? false
         pruneReleasedPanes()
         let first = PaneSurface(pane: pane, host: .incubator)
-        entries[pane.id] = Entry(pane: pane, surfaces: [first])
+        entries[pane.id] = Entry(pane: pane, surfaces: [first], hasBuiltView: previouslyBuilt)
         return [first]
     }
 
@@ -483,6 +485,51 @@ final class SurfaceRegistry {
         // Deferred: a retire can come from inside a SwiftUI update while the
         // view is still in a hierarchy.
         DispatchQueue.main.async { surface.destroy() }
+    }
+
+    /// Whether `pane` previously built a view whose surfaces were hibernated
+    /// and not yet woken.
+    func isHibernated(_ pane: Pane) -> Bool {
+        guard let entry = entries[pane.id], entry.hasBuiltView else { return false }
+        return entry.surfaces.allSatisfy { $0.nsView == nil }
+    }
+
+    /// IDs of every pane that currently holds at least one live `NSView`.
+    func livePaneIDs() -> Set<UUID> {
+        var result: Set<UUID> = []
+        for (id, entry) in entries where entry.pane != nil {
+            if entry.surfaces.contains(where: { $0.nsView != nil }) {
+                result.insert(id)
+            }
+        }
+        return result
+    }
+
+    /// Tear down every view surface of `pane` to release Metal and scrollback
+    /// memory while keeping its persistent session alive. A later draw creates
+    /// a fresh surface that reattaches to the same session without re-running
+    /// `Pane.start` (`hasBuiltView` stays true).
+    ///
+    /// Returns false without modifying anything when any live view is not
+    /// backed by a persistent session or is currently visible on screen.
+    @discardableResult
+    func hibernate(_ pane: Pane, force: Bool = false) -> Bool {
+        guard let entry = entries[pane.id] else { return false }
+        let liveViews = entry.surfaces.compactMap(\.nsView)
+        guard !liveViews.isEmpty else { return false }
+        if !force {
+            for view in liveViews {
+                guard view.canHibernateSurface else { return false }
+                if let window = view.window, !(window is SurfaceIncubatorWindow), window.isVisible, !view.hiddenInLayout {
+                    return false
+                }
+            }
+        }
+        for surface in entry.surfaces {
+            surface.destroy(captureSnapshot: false)
+        }
+        entries[pane.id]?.surfaces = []
+        return true
     }
 
     /// Tear down every surface's view of `pane` and null out its callbacks.

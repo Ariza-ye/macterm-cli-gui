@@ -553,6 +553,13 @@ final class Preferences {
         set { defaults.set(newValue, forKey: Keys.remoteRoamingLink) }
     }
 
+    /// Whether inactive tabs backed by a persistent session release their
+    /// libghostty surfaces to save memory while keeping shells running.
+    var hibernateInactiveTabs: Bool {
+        get { defaults.object(forKey: Keys.hibernateInactiveTabs) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.hibernateInactiveTabs) }
+    }
+
     /// The `CFBundleShortVersionString` of the previous launch. `UpdateNotice`
     /// compares it with the running version to show the update toast. Like
     /// `hasSeededFirstRun`: nothing in the UI reads it, so it's a read-through.
@@ -1281,6 +1288,7 @@ final class Preferences {
         static let remoteServerConsents = "macterm.remote.serverConsents"
         static let remoteServerDeclines = "macterm.remote.serverDeclines"
         static let remoteRoamingLink = "macterm.remote.roamingLink"
+        static let hibernateInactiveTabs = "macterm.tabs.hibernateInactive"
         static let lastLaunchedVersion = "macterm.lastLaunchedVersion"
         static let migrationV2GhosttyConfigOwned = "macterm.migration.v2_ghostty_config_owned"
         static let migrationRetiredToggleKeys = "macterm.migration.retired_toggle_keys"

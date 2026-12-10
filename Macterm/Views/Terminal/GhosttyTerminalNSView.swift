@@ -142,6 +142,16 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// `foregroundPID` and tty are then the pane's real ones.
     var runsInLocalSession: Bool { remoteSpec == nil && channelRuntime != nil }
 
+    /// Whether this view's ghostty surface can be torn down without killing the
+    /// underlying shell process. Requires a live persistent session channel
+    /// (local v2 session or remote `PaneSession`) and no active password or IME
+    /// composition state.
+    var canHibernateSurface: Bool {
+        guard surface != nil, !isDestroyed, !sessionEnded else { return false }
+        guard !passwordInput, !detectedPasswordInput, !hasMarkedText() else { return false }
+        return channelRuntime?.canHibernate() == true
+    }
+
     /// The channel that feeds this surface, when it runs from one
     /// (`startChannel`). Read on libghostty's io thread by the manual
     /// callbacks: set before the first byte, cleared before the surface is

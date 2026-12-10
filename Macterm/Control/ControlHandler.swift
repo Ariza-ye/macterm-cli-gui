@@ -476,12 +476,21 @@ final class ControlHandler {
         return ControlData(inspect: inspect)
     }
 
+    /// Returns the pane's live view, waking a hibernated pane on demand so
+    /// control commands remain transparent across view-level hibernation.
+    private func liveView(of pane: Pane) -> GhosttyTerminalNSView? {
+        if let view = SurfaceRegistry.shared.view(of: pane) { return view }
+        guard SurfaceRegistry.shared.isHibernated(pane) else { return nil }
+        SurfaceIncubator.shared.warm(pane)
+        return SurfaceRegistry.shared.view(of: pane)
+    }
+
     /// Dump a pane's terminal cell text (#165): the viewport by default, or the
     /// full scrollback with `scrollback: true`. Needs a live surface.
     private func paneDump(_ args: ControlArgs) throws -> ControlData {
         let pane = try widgetTarget(args)?.pane ?? resolvePane(args, in: resolveWorkspace(args).1).pane
         let scrollback = args.scrollback == true
-        guard let view = SurfaceRegistry.shared.view(of: pane), let text = view.readText(scrollback: scrollback) else {
+        guard let view = liveView(of: pane), let text = view.readText(scrollback: scrollback) else {
             throw ControlError(
                 code: .noSurface,
                 message: "the pane's terminal is not live yet",
@@ -985,7 +994,7 @@ final class ControlHandler {
         let (_, workspace) = try resolveWorkspace(args)
         let target = try resolvePane(args, in: workspace)
         if SurfaceRegistry.shared.preferredSurface(of: target.pane).isReadOnly { throw Self.paneReadOnly }
-        guard let view = SurfaceRegistry.shared.view(of: target.pane), view.sendText(text) else {
+        guard let view = liveView(of: target.pane), view.sendText(text) else {
             throw ControlError(
                 code: .noSurface,
                 message: "the pane's terminal is not live yet",
@@ -1035,7 +1044,7 @@ final class ControlHandler {
         let (_, workspace) = try resolveWorkspace(args)
         let target = try resolvePane(args, in: workspace)
         try refuseIfReadOnly(target.pane)
-        guard let view = SurfaceRegistry.shared.view(of: target.pane),
+        guard let view = liveView(of: target.pane),
               view.sendKey(keyCode: shortcut.keyCode, mods: shortcut.modifiers)
         else {
             throw ControlError(

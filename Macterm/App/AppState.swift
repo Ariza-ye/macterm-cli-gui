@@ -1032,6 +1032,15 @@ final class AppState {
     @ObservationIgnored
     private var pollCadence = PollCadence()
 
+    @ObservationIgnored
+    private var hibernationPolicy = SurfaceHibernationPolicy()
+
+    @ObservationIgnored
+    private var lastHibernationSweepAt: Date?
+
+    /// Minimum interval between background surface hibernation sweeps.
+    static let hibernationSweepInterval: TimeInterval = 15
+
     /// Whether the previous tick saw any `.running` pane; feeds
     /// `PollCadence.Context.isAnyPaneBusy` so a running command holds the
     /// fast cadence while the app is frontmost.
@@ -1357,13 +1366,108 @@ final class AppState {
     }
 
     private func pollNow() {
+        let now = Date()
         // Before the work: the refresh publishes execution-state transitions
         // that fire `notePollEvent`, and the fresh poll timestamp turns those
         // into coalesced no-ops instead of recursive polls.
-        pollCadence.notePolled(at: Date())
+        pollCadence.notePolled(at: now)
         refreshZmxCacheIfDue()
         refreshAllForegroundProcesses()
+        sweepHibernatablePanesIfDue(now: now)
         reschedulePoll()
+    }
+
+    private func sweepHibernatablePanesIfDue(now: Date) {
+        if let last = lastHibernationSweepAt,
+           now.timeIntervalSince(last) < Self.hibernationSweepInterval
+        {
+            return
+        }
+        lastHibernationSweepAt = now
+        _ = sweepHibernatablePanes(now: now)
+    }
+
+    /// Tear down libghostty surfaces of inactive tabs that are safely backed by
+    /// persistent sessions, according to `SurfaceHibernationPolicy`.
+    @discardableResult
+    func sweepHibernatablePanes(now: Date = Date()) -> Int {
+        guard Preferences.shared.hibernateInactiveTabs else { return 0 }
+
+        var visiblePanes: Set<UUID> = []
+        for window in renderingWindows {
+            guard let projectID = window.activeProjectID,
+                  let tab = selectedTab(for: projectID, in: window)
+            else { continue }
+            for pane in tab.splitRoot.allPanes() {
+                visiblePanes.insert(pane.id)
+            }
+        }
+        for widget in desktopWidgets {
+            for pane in widget.tab.splitRoot.allPanes() {
+                visiblePanes.insert(pane.id)
+            }
+        }
+        hibernationPolicy.markVisible(visiblePanes, at: now)
+
+        var paneByID: [UUID: Pane] = [:]
+        for workspace in workspaces.values {
+            for tab in workspace.tabs {
+                for pane in tab.splitRoot.allPanes() {
+                    paneByID[pane.id] = pane
+                }
+            }
+        }
+        hibernationPolicy.prune(keeping: Set(paneByID.keys))
+
+        let livePanes = SurfaceRegistry.shared.livePaneIDs()
+        var eligiblePanes: Set<UUID> = []
+        for id in livePanes {
+            guard let pane = paneByID[id] else { continue }
+            guard AgentRegistry.shared.bridge(for: pane) == nil else { continue }
+            let liveViews = SurfaceRegistry.shared.surfaces(of: pane).compactMap(\.nsView)
+            guard !liveViews.isEmpty, liveViews.allSatisfy(\.canHibernateSurface) else { continue }
+            eligiblePanes.insert(id)
+        }
+
+        let candidates = hibernationPolicy.candidatesToHibernate(
+            livePanes: livePanes,
+            visiblePanes: visiblePanes,
+            eligiblePanes: eligiblePanes,
+            at: now
+        )
+        var hibernated = 0
+        for id in candidates {
+            guard let pane = paneByID[id] else { continue }
+            if SurfaceRegistry.shared.hibernate(pane) {
+                hibernated += 1
+            }
+        }
+        if hibernated > 0 {
+            logger.info("Hibernated \(hibernated, privacy: .public) inactive pane surface(s)")
+        }
+        return hibernated
+    }
+
+    /// Forward local server events to hibernated local panes that have no
+    /// active channel surface listening for them.
+    func handleLocalSessionEvent(_ event: LocalSessions.SessionEvent) {
+        let targetSession: String = switch event {
+        case let .exited(id): id
+        case let .attention(id, _): id
+        }
+        let matching = workspaces.values
+            .flatMap(\.tabs)
+            .flatMap { $0.splitRoot.allPanes() }
+            .filter { !$0.isRemote && $0.sessionName == targetSession }
+
+        for pane in matching where SurfaceRegistry.shared.view(of: pane) == nil {
+            switch event {
+            case .exited:
+                handleProcessExit(pane.id, projectID: pane.projectID)
+            case let .attention(_, flags):
+                pane.receiveAttention(flags)
+            }
+        }
     }
 
     /// Refresh `ZmxForegroundResolver`'s name→leader cache when the gate
@@ -1687,6 +1791,9 @@ final class AppState {
     /// warmed at project selection, pinned restore, or CLI creation. Read its
     /// project at exit time: a tab may have moved since it was warmed.
     private func warmPane(_ pane: Pane) {
+        // Never wake a pane whose surface was intentionally hibernated: its
+        // persistent session is already running in the background.
+        guard !SurfaceRegistry.shared.isHibernated(pane) else { return }
         incubatePane(pane)
         SurfaceRegistry.shared.surfaces(of: pane)[0].nsView?.onProcessExit = { [weak self, weak pane] in
             guard let self, let pane else { return }

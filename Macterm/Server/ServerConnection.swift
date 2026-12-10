@@ -318,12 +318,15 @@ enum ServerEvent: Equatable {
     /// A session's shell exited. The session keeps the status until a client
     /// sends `session.kill`.
     case sessionExit(MactermProtocol.SessionExit)
+    /// A session's attention flags changed (`unseen`, `failed`, `bell`).
+    case paneAttention(MactermProtocol.PaneAttention)
     /// A change of the model (design/010 §3), for `ModelMirror`.
     case model(MactermProtocol.EventKind)
 
     init?(_ event: MactermProtocol.Event) {
         switch try? event.decoded() {
         case let .sessionExit(value)?: self = .sessionExit(value)
+        case let .paneAttention(value)?: self = .paneAttention(value)
         case let kind?:
             switch kind {
             case .projectChanged,

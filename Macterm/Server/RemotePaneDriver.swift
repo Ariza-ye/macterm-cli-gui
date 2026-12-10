@@ -31,6 +31,15 @@ final class RemotePaneDriver: PaneInputRoute {
     private let surface: any PaneSessionHost
     private let hosts: RemoteHosts
     private var state = State.idle
+
+    /// True only while a persistent remote `PaneSession` backs this pane.
+    /// Plain ssh shells (hosts without a server) and pending/closed states
+    /// cannot be hibernated without killing or interrupting the connection.
+    var isRunningSession: Bool {
+        if case .running = state { return true }
+        return false
+    }
+
     /// Tells a late answer from a current one.
     private var generation = 0
     private var wakeToken: Int32 = NOTIFY_TOKEN_INVALID

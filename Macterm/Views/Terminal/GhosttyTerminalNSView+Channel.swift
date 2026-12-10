@@ -19,17 +19,22 @@ extension GhosttyTerminalNSView {
         /// Ends the reading: the session, or the driver.
         let start: @Sendable () -> Void
         let stop: @Sendable () -> Void
+        /// Whether this channel is backed by a persistent session that survives
+        /// tearing down the view surface.
+        let canHibernate: @MainActor () -> Bool
 
         init(
             route: any PaneInputRoute,
             host: SurfaceChannelHost,
             start: @escaping @Sendable () -> Void,
-            stop: @escaping @Sendable () -> Void
+            stop: @escaping @Sendable () -> Void,
+            canHibernate: @escaping @MainActor () -> Bool
         ) {
             self.route = route
             self.host = host
             self.start = start
             self.stop = stop
+            self.canHibernate = canHibernate
         }
     }
 
@@ -93,7 +98,8 @@ extension GhosttyTerminalNSView {
                 route: driver,
                 host: host,
                 start: { DispatchQueue.main.async { MainActor.assumeIsolated { driver.start() } } },
-                stop: { DispatchQueue.main.async { MainActor.assumeIsolated { driver.stop() } } }
+                stop: { DispatchQueue.main.async { MainActor.assumeIsolated { driver.stop() } } },
+                canHibernate: { [weak driver] in driver?.isRunningSession == true }
             )
         } else {
             let session = PaneSession(
@@ -103,7 +109,13 @@ extension GhosttyTerminalNSView {
                 host: host,
                 connect: { try await LocalSessions.shared.channelConnection() }
             )
-            channelRuntime = ChannelRuntime(route: session, host: host, start: { session.start() }, stop: { session.stop() })
+            channelRuntime = ChannelRuntime(
+                route: session,
+                host: host,
+                start: { session.start() },
+                stop: { session.stop() },
+                canHibernate: { true }
+            )
         }
     }
 

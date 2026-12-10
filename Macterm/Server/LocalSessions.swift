@@ -69,6 +69,15 @@ actor LocalSessions {
     /// Where the model's batches go (`ModelShadow`), nil when nothing reads
     /// them.
     private var modelFeed: (@MainActor (ModelFeed) -> Void)?
+    /// Where session lifecycle and attention events go so hibernated local
+    /// panes still observe exits and attention flags without a live view.
+    private var sessionEventFeed: (@MainActor (SessionEvent) -> Void)?
+
+    /// Session-level server events forwarded to the app.
+    enum SessionEvent {
+        case exited(String)
+        case attention(String, MactermProtocol.Attention)
+    }
 
     /// What `setModelFeed`'s reader gets, in the order of the connection.
     enum ModelFeed {
@@ -113,6 +122,11 @@ actor LocalSessions {
     func setModelFeed(_ feed: @escaping @MainActor (ModelFeed) -> Void) async {
         modelFeed = feed
         if let connection, connection.isOpen { await feed(.connected) }
+    }
+
+    /// Sends local session exit and attention events to `feed`.
+    func setSessionEventFeed(_ feed: @escaping @MainActor (SessionEvent) -> Void) {
+        sessionEventFeed = feed
     }
 
     /// The server's state and this connection's place in its batches.
@@ -196,6 +210,11 @@ actor LocalSessions {
         await modelFeed(item)
     }
 
+    private func feedSessionEvent(_ event: SessionEvent) async {
+        guard let sessionEventFeed else { return }
+        await sessionEventFeed(event)
+    }
+
     private func drop(_ old: ServerConnection) {
         guard connection === old else { return }
         old.close()
@@ -213,8 +232,21 @@ actor LocalSessions {
         Task { [weak self] in
             await self?.feedModel(.connected)
             for await batch in connection.events {
-                for case let .sessionExit(exit) in batch.events {
-                    await self?.kill(exit.id)
+                for event in batch.events {
+                    switch event {
+                    case let .sessionExit(exit):
+                        await self?.kill(exit.id)
+                        await self?.feedSessionEvent(.exited(exit.id))
+                    case let .paneAttention(attn):
+                        let flags = MactermProtocol.Attention(
+                            unseen: attn.unseen,
+                            failed: attn.failed,
+                            bell: attn.bell
+                        )
+                        await self?.feedSessionEvent(.attention(attn.id, flags))
+                    default:
+                        break
+                    }
                 }
                 if batch.events.contains(where: \.isModel) {
                     await self?.feedModel(.batch(batch))
