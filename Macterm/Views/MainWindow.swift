@@ -255,6 +255,7 @@ struct MainWindow: View {
         .toolbar(chromeHidden ? .hidden : .visible, for: .windowToolbar)
         .background(WindowStyler(
             hideTitle: chromeHidden,
+            agentBackgroundColor: agentBackgroundColor,
             initialSidebarVisible: $initialNativeSidebarVisible,
             onWindowAttached: { window in
                 // Register HERE, not in `onAppear`. SwiftUI instantiates a
@@ -904,6 +905,16 @@ struct MainWindow: View {
         !(appState.workspaces[project.id]?.tabs.isEmpty ?? true)
     }
 
+    private var agentBackgroundColor: NSColor? {
+        guard let projectID = windowState.activeProjectID,
+              let tab = appState.selectedTab(for: projectID, in: windowState),
+              let pane = tab.focusedPane,
+              let agent = AgentRegistry.shared.bridge(for: pane),
+              agent.showsGUI(in: windowState.id)
+        else { return nil }
+        return AgentAppearanceSettings.shared.appearance.palette.nsBg
+    }
+
     private var activeTabTitle: String {
         guard let project = activeProject else { return "" }
         // A sentinel workspace has no project directory worth advertising.
@@ -1403,6 +1414,7 @@ private struct WindowStyler: NSViewRepresentable {
     /// (`.toolbar(.hidden, for: .windowToolbar)` in `MainWindow`); the title
     /// text is an `NSWindow` property, so it's applied here.
     var hideTitle: Bool = false
+    var agentBackgroundColor: NSColor?
     @Binding
     var initialSidebarVisible: Bool?
     /// Called once this view's `NSWindow` exists, and again when it goes away.
@@ -1448,6 +1460,7 @@ private struct WindowStyler: NSViewRepresentable {
         // Before `onWindowAttached`, which restores the saved frame: from
         // here on the frame is ours to persist, not SwiftUI's autosave.
         WindowAppearance.disownFrameAutosave(window: window)
+        WindowAppearance.setAgentBackgroundColor(agentBackgroundColor, for: window)
         WindowAppearance.sync(window: window)
         coordinator.syncInitialSidebarVisibility(window: window)
         coordinator.observe(window: window)
@@ -1470,8 +1483,10 @@ private struct WindowStyler: NSViewRepresentable {
         // Follow live setting flips. Async because SwiftUI forbids window
         // mutation from inside the update pass.
         let hide = hideTitle
+        let agentBackground = agentBackgroundColor
         DispatchQueue.main.async {
             guard let window = view.window else { return }
+            WindowAppearance.setAgentBackgroundColor(agentBackground, for: window)
             window.titleVisibility = hide ? .hidden : .visible
             WindowAppearance.syncTitleBarHidden(window: window)
             WindowAppearance.syncTitleAppearance(window: window)

@@ -254,15 +254,47 @@ function resolveRegistrationSocket(agentSocket: string | undefined, controlSocke
     return controlSocket;
 }
 
+const BRIDGE_REGISTRY_KEY = Symbol.for("macterm.pi.bridge.v1");
+const PRESERVE_BRIDGE_SHUTDOWN_REASONS = new Set(["new", "resume", "fork", "reload"]);
+
+type BridgeRuntime = NonNullable<ReturnType<typeof startBridge>>;
+type GlobalBridgeEntry = {
+    session: string;
+    bridge: BridgeRuntime;
+};
+
+function getGlobalBridge(): GlobalBridgeEntry | undefined {
+    const store = globalThis as Record<PropertyKey, unknown>;
+    const entry = store[BRIDGE_REGISTRY_KEY];
+    if (entry && typeof entry === "object" && "session" in entry && "bridge" in entry) {
+        return entry as GlobalBridgeEntry;
+    }
+    return undefined;
+}
+
+function setGlobalBridge(entry: GlobalBridgeEntry | undefined) {
+    const store = globalThis as Record<PropertyKey, unknown>;
+    if (entry) {
+        store[BRIDGE_REGISTRY_KEY] = entry;
+    } else {
+        delete store[BRIDGE_REGISTRY_KEY];
+    }
+}
+
 export default function (pi: ExtensionAPI) {
-    let runtime: ReturnType<typeof startBridge>;
+    let runtime: BridgeRuntime | undefined;
     let pendingResumePath: string | undefined;
+    const activeBridge = () => runtime ?? getGlobalBridge()?.bridge;
     pi.registerCommand("macterm-new", {
         description: "Start a new conversation from Macterm",
         handler: async (_args, cmdCtx) => {
-            const result = await cmdCtx.newSession();
-            if (result.cancelled) {
-                runtime?.rejectNewConversation();
+            try {
+                const result = await cmdCtx.newSession();
+                if (result.cancelled) {
+                    activeBridge()?.rejectNewConversation();
+                }
+            } catch {
+                activeBridge()?.rejectNewConversation();
             }
         },
     });
@@ -272,31 +304,64 @@ export default function (pi: ExtensionAPI) {
             const targetPath = pendingResumePath;
             pendingResumePath = undefined;
             if (!targetPath) {
-                runtime?.rejectResumeSession();
+                activeBridge()?.rejectResumeSession();
                 return;
             }
             try {
                 const result = await cmdCtx.switchSession(targetPath);
                 if (result.cancelled) {
-                    runtime?.rejectResumeSession();
+                    activeBridge()?.rejectResumeSession();
                 }
             } catch {
-                runtime?.rejectResumeSession();
+                activeBridge()?.rejectResumeSession();
             }
         },
     });
     pi.on("session_start", (_event, ctx) => {
-        runtime?.close();
         pendingResumePath = undefined;
         const session = process.env.MACTERM_SESSION;
         const agentSocket = process.env.MACTERM_AGENT_SOCKET;
         const controlSocket = process.env.MACTERM_SOCKET;
-        runtime = ctx.mode === "tui" && process.platform === "darwin" && session && (agentSocket || controlSocket)
-            ? startBridge(pi, ctx, session, agentSocket, controlSocket, (targetPath) => {
-                pendingResumePath = targetPath;
-            }) : undefined;
+        const existing = getGlobalBridge();
+        if (!(ctx.mode === "tui" && process.platform === "darwin" && session && (agentSocket || controlSocket))) {
+            existing?.bridge.close();
+            runtime?.close();
+            runtime = undefined;
+            return;
+        }
+        const setResumePath = (targetPath: string | undefined) => {
+            pendingResumePath = targetPath;
+        };
+        if (
+            existing
+            && existing.session === session
+            && typeof existing.bridge.isClosed === "function"
+            && !existing.bridge.isClosed()
+            && typeof existing.bridge.rebind === "function"
+        ) {
+            // Reuse the active bridge socket across session replacement so the GUI stays attached.
+            existing.bridge.rebind(pi, ctx, setResumePath);
+            runtime = existing.bridge;
+            return;
+        }
+        existing?.bridge.close();
+        runtime?.close();
+        runtime = startBridge(pi, ctx, session, agentSocket, controlSocket, setResumePath);
+        if (runtime) {
+            setGlobalBridge({ session, bridge: runtime });
+        }
     });
-    pi.on("session_shutdown", () => { runtime?.close(); runtime = undefined; });
+    pi.on("session_shutdown", (event) => {
+        const current = runtime;
+        runtime = undefined;
+        if (!current) return;
+        const reason = (event as { reason?: string } | undefined)?.reason;
+        if (reason && PRESERVE_BRIDGE_SHUTDOWN_REASONS.has(reason)) {
+            current.suspend();
+        } else {
+            current.close();
+        }
+    });
     pi.on("session_tree", () => { runtime?.snapshot(); });
     pi.on("before_agent_start", (event) => {
         runtime?.status();
@@ -334,7 +399,10 @@ function startBridge(
     let directory: string;
     try { directory = mkdtempSync("/tmp/macterm-pi-"); } catch { return; }
     const path = `${directory}/bridge.sock`;
-    const conversation = ctx.sessionManager.getSessionId();
+    let currentPi = pi;
+    let currentCtx = ctx;
+    let updatePendingResumePath = setPendingResumePath;
+    let conversation = currentCtx.sessionManager.getSessionId();
     const canResume = typeof SessionManager?.list === "function";
     let peer: Socket | undefined;
     let registration: Socket | undefined;
@@ -344,8 +412,11 @@ function startBridge(
     let pending: { id: string; timer: NodeJS.Timeout; owner: Socket } | undefined;
     let pendingNewConversation: { id: string; timer: NodeJS.Timeout; owner: Socket } | undefined;
     let pendingResumeSession: { id: string; timer: NodeJS.Timeout; owner: Socket } | undefined;
+    let suspendTimer: NodeJS.Timeout | undefined;
     let configPending = false;
     let waiting = false;
+    let suspended = false;
+    let exitRequested = false;
     let closed = false;
     let messageID = 0;
     let currentMode: PiMode = "edit";
@@ -357,12 +428,12 @@ function startBridge(
     const sessionsById = new Map<string, string>();
     const activeCompletions = new Map<string, { controller: AbortController; owner: Socket }>();
 
-    const state = () => ({ busy: !ctx.isIdle(), waiting });
+    const state = () => ({ busy: suspended ? false : !currentCtx.isIdle(), waiting });
 
     function isReadOnlyTool(toolName: string): boolean {
         if (READ_ONLY_BUILTIN_TOOLS.has(toolName)) return true;
-        if (typeof pi.getAllTools === "function") {
-            const info = pi.getAllTools().find((tool) => tool.name === toolName);
+        if (!suspended && typeof currentPi.getAllTools === "function") {
+            const info = currentPi.getAllTools().find((tool) => tool.name === toolName);
             if (info?.annotations?.readOnlyHint === true) return true;
         }
         return false;
@@ -371,21 +442,21 @@ function startBridge(
     function applyMode(nextMode: PiMode) {
         if (nextMode === currentMode) return;
         if (nextMode === "plan") {
-            if (typeof pi.getActiveTools === "function" && typeof pi.setActiveTools === "function") {
+            if (typeof currentPi.getActiveTools === "function" && typeof currentPi.setActiveTools === "function") {
                 if (savedActiveTools === undefined) {
-                    savedActiveTools = pi.getActiveTools();
+                    savedActiveTools = currentPi.getActiveTools();
                 }
-                pi.setActiveTools(savedActiveTools.filter(isReadOnlyTool));
+                currentPi.setActiveTools(savedActiveTools.filter(isReadOnlyTool));
             }
             currentMode = "plan";
-            ctx.ui?.setStatus?.("macterm-mode", "Plan");
+            currentCtx.ui?.setStatus?.("macterm-mode", "Plan");
         } else {
-            if (savedActiveTools !== undefined && typeof pi.setActiveTools === "function") {
-                pi.setActiveTools(savedActiveTools);
+            if (savedActiveTools !== undefined && typeof currentPi.setActiveTools === "function") {
+                currentPi.setActiveTools(savedActiveTools);
                 savedActiveTools = undefined;
             }
             currentMode = "edit";
-            ctx.ui?.setStatus?.("macterm-mode", undefined);
+            currentCtx.ui?.setStatus?.("macterm-mode", undefined);
         }
     }
 
@@ -411,9 +482,9 @@ function startBridge(
             },
         ];
         modelsByKey.clear();
-        const sourceModels = ctx.scopedModels.length > 0
-            ? ctx.scopedModels.map((entry) => entry.model)
-            : ctx.modelRegistry.getAvailable();
+        const sourceModels = currentCtx.scopedModels.length > 0
+            ? currentCtx.scopedModels.map((entry) => entry.model)
+            : currentCtx.modelRegistry.getAvailable();
         const models: PiModel[] = [];
         const addModel = (model: PiModel | undefined) => {
             if (!model) return;
@@ -423,12 +494,12 @@ function startBridge(
             models.push(model);
         };
         for (const model of sourceModels) addModel(model);
-        addModel(ctx.model);
+        addModel(currentCtx.model);
 
         if (models.length > 0) {
-            const currentValue = ctx.model ? modelKey(ctx.model) : modelKey(models[0]);
+            const currentValue = currentCtx.model ? modelKey(currentCtx.model) : modelKey(models[0]);
             const options: ConfigChoice[] = models.map((model) => {
-                const providerName = ctx.modelRegistry.getProviderDisplayName?.(model.provider) || model.provider;
+                const providerName = currentCtx.modelRegistry.getProviderDisplayName?.(model.provider) || model.provider;
                 return {
                     value: modelKey(model),
                     name: stripVTControlCharacters(model.name || model.id),
@@ -444,9 +515,9 @@ function startBridge(
             });
         }
 
-        const levels = supportedThinkingLevels(ctx.model);
+        const levels = supportedThinkingLevels(currentCtx.model);
         if (levels.length > 1) {
-            const currentLevel = pi.getThinkingLevel();
+            const currentLevel = currentPi.getThinkingLevel();
             const allLevels = levels.includes(currentLevel) ? levels : [currentLevel, ...levels];
             result.push({
                 id: "thought_level",
@@ -467,8 +538,14 @@ function startBridge(
         if (peer.writableLength > 32 * 1024 * 1024) { peer.destroy(); return; }
         peer.write(JSON.stringify(frame) + "\n");
     }
-    const status = () => emit({ type: "status", ...state() });
-    const config = () => emit({ type: "config", configOptions: buildConfigOptions() });
+    const status = () => {
+        if (closed || suspended) return;
+        emit({ type: "status", ...state() });
+    };
+    const config = () => {
+        if (closed || suspended) return;
+        emit({ type: "config", configOptions: buildConfigOptions() });
+    };
     function sendReply(accepted: boolean) {
         if (!pending) return;
         const { id, timer, owner } = pending;
@@ -481,15 +558,31 @@ function startBridge(
         const { id, timer, owner } = pendingNewConversation;
         clearTimeout(timer);
         pendingNewConversation = undefined;
-        if (owner === peer) emit({ type: "newConversationReply", id, accepted, ...state() });
+        if (owner === peer) {
+            emit({
+                type: "newConversationReply",
+                id,
+                accepted,
+                ...(accepted ? { conversation, configOptions: buildConfigOptions() } : {}),
+                ...state(),
+            });
+        }
     }
     function sendResumeSessionReply(accepted: boolean) {
         if (!pendingResumeSession) return;
         const { id, timer, owner } = pendingResumeSession;
         clearTimeout(timer);
         pendingResumeSession = undefined;
-        setPendingResumePath(undefined);
-        if (owner === peer) emit({ type: "resumeSessionReply", id, accepted, ...state() });
+        updatePendingResumePath(undefined);
+        if (owner === peer) {
+            emit({
+                type: "resumeSessionReply",
+                id,
+                accepted,
+                ...(accepted ? { conversation, configOptions: buildConfigOptions() } : {}),
+                ...state(),
+            });
+        }
     }
     function normalizePiSession(info: SessionInfo) {
         const rawTitle = stripVTControlCharacters(info.name || info.firstMessage || info.id)
@@ -520,15 +613,15 @@ function startBridge(
         const reply = (accepted: boolean, extra: Record<string, unknown> = {}) => {
             if (owner === peer) emit({ type: "sessionsReply", id, accepted, ...extra });
         };
-        if (closed || !canResume) {
+        if (closed || suspended || !canResume) {
             reply(false, { error: "unsupported" });
             return;
         }
         try {
-            const sessionDir = typeof ctx.sessionManager.getSessionDir === "function"
-                ? ctx.sessionManager.getSessionDir()
+            const sessionDir = typeof currentCtx.sessionManager.getSessionDir === "function"
+                ? currentCtx.sessionManager.getSessionDir()
                 : undefined;
-            const list = await SessionManager.list(ctx.cwd, sessionDir);
+            const list = await SessionManager.list(currentCtx.cwd, sessionDir);
             list.sort((a, b) => (b.modified?.getTime?.() ?? 0) - (a.modified?.getTime?.() ?? 0));
             sessionsById.clear();
             const sessions = [];
@@ -539,7 +632,7 @@ function startBridge(
                 sessionsById.set(info.id, info.path);
                 sessions.push(normalizePiSession(info));
             }
-            if (closed) return;
+            if (closed || suspended) return;
             reply(true, { sessions });
         } catch (error) {
             if (!closed) {
@@ -553,8 +646,8 @@ function startBridge(
             if (owner === peer) emit({ type: "resumeSessionReply", id, accepted, ...state() });
         };
         const target = sessionId.trim();
-        if (closed || !canResume || pending || configPending || pendingNewConversation
-            || pendingResumeSession || waiting || !ctx.isIdle()
+        if (closed || suspended || !canResume || pending || configPending || pendingNewConversation
+            || pendingResumeSession || waiting || !currentCtx.isIdle()
             || !target || target.length > 256) {
             replyImmediate(false);
             return;
@@ -566,10 +659,10 @@ function startBridge(
         let targetPath = sessionsById.get(target);
         if (!targetPath) {
             try {
-                const sessionDir = typeof ctx.sessionManager.getSessionDir === "function"
-                    ? ctx.sessionManager.getSessionDir()
+                const sessionDir = typeof currentCtx.sessionManager.getSessionDir === "function"
+                    ? currentCtx.sessionManager.getSessionDir()
                     : undefined;
-                const list = await SessionManager.list(ctx.cwd, sessionDir);
+                const list = await SessionManager.list(currentCtx.cwd, sessionDir);
                 for (const info of list) {
                     if (info?.id && info?.path) sessionsById.set(info.id, info.path);
                 }
@@ -578,8 +671,8 @@ function startBridge(
                 targetPath = undefined;
             }
         }
-        if (closed || !targetPath || pending || configPending || pendingNewConversation
-            || pendingResumeSession || waiting || !ctx.isIdle()) {
+        if (closed || suspended || !targetPath || pending || configPending || pendingNewConversation
+            || pendingResumeSession || waiting || !currentCtx.isIdle()) {
             replyImmediate(false);
             return;
         }
@@ -588,19 +681,19 @@ function startBridge(
             owner,
             timer: setTimeout(() => sendResumeSessionReply(false), 15000).unref(),
         };
-        setPendingResumePath(targetPath);
+        updatePendingResumePath(targetPath);
         try {
             void Promise.resolve(
-                pi.sendUserMessage("/macterm-resume", { expandPromptTemplates: true }),
+                currentPi.sendUserMessage("/macterm-resume", { expandPromptTemplates: true }),
             ).catch(() => sendResumeSessionReply(false));
         } catch {
             sendResumeSessionReply(false);
         }
     }
     function snapshot() {
-        if (!peer) return;
+        if (!peer || closed || suspended) return;
         emit({ type: "snapshot", conversation });
-        for (const entry of ctx.sessionManager.getBranch()) {
+        for (const entry of currentCtx.sessionManager.getBranch()) {
             if (entry.type !== "message") continue;
             const row = messageRow(`entry:${entry.id}`, entry.message);
             if (row) emit({ type: "row", row });
@@ -638,13 +731,13 @@ function startBridge(
         const maxTokens = typeof command.maxTokens === "number" && Number.isFinite(command.maxTokens) && command.maxTokens > 0
             ? Math.min(Math.floor(command.maxTokens), 4096)
             : undefined;
-        if (closed || !promptText || activeCompletions.size >= 2 || activeCompletions.has(id)
+        if (closed || suspended || !promptText || activeCompletions.size >= 2 || activeCompletions.has(id)
             || Buffer.byteLength(instructions) + Buffer.byteLength(promptText) > 128 * 1024) {
             reply(false, { error: "unavailable" });
             return;
         }
-        const model = ctx.model ?? ctx.modelRegistry.getAvailable()[0];
-        if (!model || typeof ctx.modelRegistry?.streamSimple !== "function") {
+        const model = currentCtx.model ?? currentCtx.modelRegistry.getAvailable()[0];
+        if (!model || typeof currentCtx.modelRegistry?.streamSimple !== "function") {
             reply(false, { error: "no_model" });
             return;
         }
@@ -657,7 +750,7 @@ function startBridge(
         let failed = false;
         let errorMessage = "";
         try {
-            const stream = ctx.modelRegistry.streamSimple(
+            const stream = currentCtx.modelRegistry.streamSimple(
                 model,
                 {
                     ...(instructions ? { systemPrompt: instructions } : {}),
@@ -670,7 +763,7 @@ function startBridge(
                 },
             );
             for await (const event of stream) {
-                if (controller.signal.aborted || closed) break;
+                if (controller.signal.aborted || closed || suspended) break;
                 if (event.type === "text_delta" && typeof event.delta === "string") {
                     text = (text + stripVTControlCharacters(event.delta)).slice(0, 16 * 1024);
                     if (owner === peer) emit({ type: "completeUpdate", id, text });
@@ -684,7 +777,7 @@ function startBridge(
                     errorMessage = event.error?.errorMessage || "model_error";
                 }
             }
-            if (controller.signal.aborted || closed) return;
+            if (controller.signal.aborted || closed || suspended) return;
             if (!failed && text.trim()) {
                 reply(true, { text });
             } else {
@@ -749,11 +842,15 @@ function startBridge(
                     socket.setTimeout(0);
                     snapshot();
                 } else if (command.type === "stop") {
-                    if (!ctx.isIdle()) ctx.abort();
+                    if (!suspended && !currentCtx.isIdle()) currentCtx.abort();
                 } else if (command.type === "exit") {
-                    close();
-                    if (!ctx.isIdle()) ctx.abort();
-                    ctx.shutdown();
+                    if (suspended) {
+                        exitRequested = true;
+                    } else {
+                        close();
+                        if (!currentCtx.isIdle()) currentCtx.abort();
+                        currentCtx.shutdown();
+                    }
                 } else if (command.type === "setConfig" && typeof command.id === "string") {
                     const replyConfig = (accepted: boolean) => {
                         if (peer === socket) {
@@ -761,13 +858,13 @@ function startBridge(
                                 type: "configReply",
                                 id: command.id,
                                 accepted,
-                                configOptions: buildConfigOptions(),
+                                ...(suspended ? {} : { configOptions: buildConfigOptions() }),
                                 ...state(),
                             });
                         }
                     };
-                    if (pending || configPending || pendingNewConversation || pendingResumeSession
-                        || waiting || !ctx.isIdle()
+                    if (suspended || pending || configPending || pendingNewConversation || pendingResumeSession
+                        || waiting || !currentCtx.isIdle()
                         || typeof command.configId !== "string" || typeof command.value !== "string") {
                         replyConfig(false);
                         continue;
@@ -780,7 +877,7 @@ function startBridge(
                             continue;
                         }
                         configPending = true;
-                        void pi.setModel(target).then(
+                        void currentPi.setModel(target).then(
                             (ok) => {
                                 configPending = false;
                                 replyConfig(Boolean(ok));
@@ -791,12 +888,12 @@ function startBridge(
                             },
                         );
                     } else if (command.configId === "thought_level") {
-                        const levels = supportedThinkingLevels(ctx.model);
+                        const levels = supportedThinkingLevels(currentCtx.model);
                         if (!levels.includes(command.value as ThinkingLevel)) {
                             replyConfig(false);
                             continue;
                         }
-                        pi.setThinkingLevel(command.value as ThinkingLevel);
+                        currentPi.setThinkingLevel(command.value as ThinkingLevel);
                         replyConfig(true);
                     } else if (command.configId === "mode") {
                         if (command.value !== "edit" && command.value !== "plan") {
@@ -809,8 +906,8 @@ function startBridge(
                         replyConfig(false);
                     }
                 } else if (command.type === "newConversation" && typeof command.id === "string") {
-                    if (pending || configPending || pendingNewConversation || pendingResumeSession
-                        || waiting || !ctx.isIdle()) {
+                    if (suspended || pending || configPending || pendingNewConversation || pendingResumeSession
+                        || waiting || !currentCtx.isIdle()) {
                         emit({ type: "newConversationReply", id: command.id, accepted: false, ...state() });
                         continue;
                     }
@@ -821,7 +918,7 @@ function startBridge(
                     };
                     try {
                         void Promise.resolve(
-                            pi.sendUserMessage("/macterm-new", { expandPromptTemplates: true }),
+                            currentPi.sendUserMessage("/macterm-new", { expandPromptTemplates: true }),
                         ).catch(() => sendNewConversationReply(false));
                     } catch {
                         sendNewConversationReply(false);
@@ -842,8 +939,8 @@ function startBridge(
                     const text = typeof command.text === "string" ? command.text : "";
                     const normalized = normalizeAttachments(command.attachments);
                     const hasContent = Boolean(text.trim()) || normalized.attachments.length > 0;
-                    if (pending || configPending || pendingNewConversation || pendingResumeSession
-                        || waiting || !ctx.isIdle()
+                    if (suspended || pending || configPending || pendingNewConversation || pendingResumeSession
+                        || waiting || !currentCtx.isIdle()
                         || !normalized.valid || !hasContent
                         || Buffer.byteLength(text) > 128 * 1024) {
                         emit({ type: "reply", id: command.id, accepted: false, ...state() });
@@ -852,7 +949,7 @@ function startBridge(
                     pending = { id: command.id, owner: socket, timer: setTimeout(() => sendReply(false), 25000).unref() };
                     // Wait for Pi to start the run before clearing the draft in Macterm.
                     if (normalized.attachments.length === 0) {
-                        pi.sendUserMessage(text);
+                        currentPi.sendUserMessage(text);
                     } else {
                         const blocks: Array<
                             | { type: "text"; text: string }
@@ -875,7 +972,7 @@ function startBridge(
                                 });
                             }
                         }
-                        pi.sendUserMessage(blocks);
+                        currentPi.sendUserMessage(blocks);
                     }
                 }
             }
@@ -908,11 +1005,104 @@ function startBridge(
     }
 
     const timer = setInterval(register, 2000).unref();
+    const handleProcessExit = () => close();
+    process.once("exit", handleProcessExit);
+
+    function suspend() {
+        if (closed || suspended) return;
+        suspended = true;
+        cancelCompletionsForSocket();
+        if (pending) {
+            sendReply(false);
+        }
+        configPending = false;
+        waiting = false;
+        currentMode = "edit";
+        savedActiveTools = undefined;
+        activeMessages.clear();
+        toolArguments.clear();
+        modelsByKey.clear();
+        updatePendingResumePath(undefined);
+        if (suspendTimer) clearTimeout(suspendTimer);
+        suspendTimer = setTimeout(() => {
+            suspendTimer = undefined;
+            if (suspended && !closed) {
+                close();
+            }
+        }, 15000).unref();
+    }
+
+    function rebind(
+        nextPi: ExtensionAPI,
+        nextCtx: ExtensionContext,
+        nextSetPendingResumePath: (targetPath: string | undefined) => void,
+    ) {
+        if (closed) return;
+        if (suspendTimer) {
+            clearTimeout(suspendTimer);
+            suspendTimer = undefined;
+        }
+        currentPi = nextPi;
+        currentCtx = nextCtx;
+        updatePendingResumePath = nextSetPendingResumePath;
+        suspended = false;
+        conversation = currentCtx.sessionManager.getSessionId();
+        activeMessages.clear();
+        toolArguments.clear();
+        modelsByKey.clear();
+        sessionsById.clear();
+        waiting = false;
+        currentMode = "edit";
+        savedActiveTools = undefined;
+        configPending = false;
+        updatePendingResumePath(undefined);
+
+        if (exitRequested) {
+            close();
+            if (!currentCtx.isIdle()) currentCtx.abort();
+            currentCtx.shutdown();
+            return;
+        }
+
+        if (!peer) {
+            registeredSocket = undefined;
+            register();
+            return;
+        }
+
+        if (pendingNewConversation) {
+            const hasRows = currentCtx.sessionManager.getBranch().some(
+                (entry) => entry.type === "message" && Boolean(messageRow(`entry:${entry.id}`, entry.message)),
+            );
+            sendNewConversationReply(true);
+            if (hasRows) {
+                snapshot();
+            }
+            return;
+        }
+
+        if (pendingResumeSession) {
+            snapshot();
+            sendResumeSessionReply(true);
+            return;
+        }
+
+        snapshot();
+    }
+
     function close() {
         if (closed) return;
         closed = true;
+        process.off("exit", handleProcessExit);
+        if (suspendTimer) {
+            clearTimeout(suspendTimer);
+            suspendTimer = undefined;
+        }
+        if (getGlobalBridge()?.bridge === runtimeAPI) {
+            setGlobalBridge(undefined);
+        }
         cancelCompletionsForSocket();
-        if (currentMode === "plan") {
+        if (!suspended && currentMode === "plan") {
             applyMode("edit");
         }
         clearInterval(timer);
@@ -935,27 +1125,35 @@ function startBridge(
         try { unlinkSync(path); } catch {}
         try { rmdirSync(directory); } catch {}
     }
-    server.on("error", close);
-    server.listen(path, register).unref();
-
-    return {
-        close, snapshot, status, config,
-        acceptSend: () => sendReply(true),
+    const runtimeAPI = {
+        close,
+        suspend,
+        rebind,
+        isClosed: () => closed,
+        snapshot,
+        status,
+        config,
+        acceptSend: () => { if (!closed && !suspended) sendReply(true); },
         rejectNewConversation: () => sendNewConversationReply(false),
         rejectResumeSession: () => sendResumeSessionReply(false),
-        setWaiting(value: boolean) { waiting = value; status(); },
+        setWaiting(value: boolean) {
+            if (closed || suspended) return;
+            waiting = value;
+            status();
+        },
         beforeAgentStart(event: BeforeAgentStartEvent): BeforeAgentStartEventResult | undefined {
-            if (currentMode !== "plan") return undefined;
+            if (closed || suspended || currentMode !== "plan") return undefined;
             return { systemPrompt: `${event.systemPrompt}${PLAN_MODE_SYSTEM_PROMPT}` };
         },
         onToolCall(event: ToolCallEvent): ToolCallEventResult | undefined {
-            if (currentMode !== "plan" || isReadOnlyTool(event.toolName)) return undefined;
+            if (closed || suspended || currentMode !== "plan" || isReadOnlyTool(event.toolName)) return undefined;
             return {
                 block: true,
                 reason: "Blocked in Plan mode. Switch to Edit mode before editing files or running commands.",
             };
         },
         message(message: Message, phase: "start" | "update" | "end") {
+            if (closed || suspended) return;
             if (message.role !== "user" && message.role !== "assistant") return;
             let id = activeMessages.get(message.role);
             if (!id || phase === "start") {
@@ -967,6 +1165,7 @@ function startBridge(
             if (phase === "end") activeMessages.delete(message.role);
         },
         tool(id: string, name: string, status: NonNullable<Row["status"]>, result: unknown, args?: unknown) {
+            if (closed || suspended) return;
             if (args !== undefined) {
                 toolArguments.set(id, textContent(JSON.stringify(args, null, 2)));
             }
@@ -976,4 +1175,8 @@ function startBridge(
             if (status !== "running") toolArguments.delete(id);
         },
     };
+    server.on("error", close);
+    server.listen(path, register).unref();
+
+    return runtimeAPI;
 }

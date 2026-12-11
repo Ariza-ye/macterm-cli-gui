@@ -402,6 +402,22 @@ final class MactermGlassView: NSView {
 /// macOS 26+ so we only ship the Tahoe path.
 @MainActor
 enum WindowAppearance {
+    private static let agentBackgrounds = NSMapTable<NSWindow, NSColor>.weakToStrongObjects()
+
+    static func backgroundColor(for window: NSWindow) -> NSColor {
+        agentBackgrounds.object(forKey: window) ?? MactermTheme.nsBg(for: window)
+    }
+
+    static func setAgentBackgroundColor(_ color: NSColor?, for window: NSWindow) {
+        guard agentBackgrounds.object(forKey: window) != color else { return }
+        if let color {
+            agentBackgrounds.setObject(color, forKey: window)
+        } else {
+            agentBackgrounds.removeObject(forKey: window)
+        }
+        sync(window: window)
+    }
+
     /// Apply the current opacity/blur settings to `window`. Safe to call any
     /// time — re-applies idempotently. Should be called after the window is
     /// onscreen, on theme changes, when the window becomes main, and around
@@ -413,7 +429,7 @@ enum WindowAppearance {
         let blurRadius = Preferences.shared.windowBlurRadius
         // This window's own tint (#345) — never the app-wide one, or a
         // background window paints the focused window's terminal colour.
-        let bg = MactermTheme.nsBg(for: window)
+        let bg = backgroundColor(for: window)
         let isTransparent = opacity < 1.0
 
         // Native fullscreen draws its own opaque grey background; widgets show
@@ -1239,7 +1255,7 @@ enum WindowAppearance {
               let titleView = container.firstDescendant(withClassName: "NSToolbarTitleView")
         else { return }
         let backgroundShown = container.firstDescendant(withClassName: "NSTitlebarBackgroundView").map { !$0.isHidden } ?? false
-        let name = titleAppearanceName(background: MactermTheme.nsBg(for: window), titlebarBackgroundShown: backgroundShown)
+        let name = titleAppearanceName(background: backgroundColor(for: window), titlebarBackgroundShown: backgroundShown)
         if titleView.appearance?.name != name {
             titleView.appearance = name.flatMap { NSAppearance(named: $0) }
         }
