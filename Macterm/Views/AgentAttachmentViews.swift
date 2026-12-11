@@ -16,6 +16,8 @@ struct AgentComposerAttachmentsBar: View {
     let onPreview: (AgentAttachment) -> Void
     let onRemove: (AgentAttachment) -> Void
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -47,16 +49,16 @@ struct AgentComposerAttachmentsBar: View {
                     } else {
                         Image(systemName: "photo")
                             .font(.title3)
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(MactermTheme.bg)
+                            .background(palette.bg)
                     }
                 }
                 .frame(width: 64, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(MactermTheme.border)
+                        .strokeBorder(palette.border)
                         .allowsHitTesting(false)
                 }
             }
@@ -78,27 +80,27 @@ struct AgentComposerAttachmentsBar: View {
                 HStack(spacing: 8) {
                     Image(systemName: "doc.text")
                         .font(appearance.calloutFont())
-                        .foregroundStyle(MactermTheme.accent)
+                        .foregroundStyle(palette.accent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: attachment.name)
                             .font(appearance.captionFont(weight: .medium))
-                            .foregroundStyle(MactermTheme.fg)
+                            .foregroundStyle(palette.fg)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(verbatim: textMetadata(attachment))
                             .font(appearance.captionFont())
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 14)
                 }
                 .padding(.horizontal, 10)
                 .frame(minWidth: 136, maxWidth: 220, minHeight: 64, maxHeight: 64, alignment: .leading)
-                .background(MactermTheme.bg, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.bg, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(MactermTheme.border)
+                        .strokeBorder(palette.border)
                         .allowsHitTesting(false)
                 }
             }
@@ -119,7 +121,7 @@ struct AgentComposerAttachmentsBar: View {
             Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 14))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(MactermTheme.fg, MactermTheme.bg.opacity(0.9))
+                .foregroundStyle(palette.fg, palette.bg.opacity(0.9))
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -144,6 +146,8 @@ struct AgentMessageAttachmentsView: View {
     let maxWidth: CGFloat
     let appearance: AgentAppearance
     let onPreview: (AgentAttachment) -> Void
+
+    private var palette: AgentThemePalette { appearance.palette }
 
     private var images: [AgentAttachment] {
         attachments.filter(\.isImage)
@@ -203,7 +207,7 @@ struct AgentMessageAttachmentsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(MactermTheme.border)
+                    .strokeBorder(palette.border)
                     .allowsHitTesting(false)
             }
         }
@@ -231,7 +235,7 @@ struct AgentMessageAttachmentsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(MactermTheme.border)
+                    .strokeBorder(palette.border)
                     .allowsHitTesting(false)
             }
         }
@@ -250,18 +254,18 @@ struct AgentMessageAttachmentsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "doc.text")
                             .font(appearance.calloutFont())
-                            .foregroundStyle(MactermTheme.accent)
+                            .foregroundStyle(palette.accent)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: attachment.name)
                                 .font(appearance.captionFont(weight: .medium))
-                                .foregroundStyle(MactermTheme.fg)
+                                .foregroundStyle(palette.fg)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             if let snippet = attachment.textPreviewSnippet {
                                 Text(verbatim: snippet)
                                     .font(appearance.codeFont(size: appearance.captionCodeSize))
-                                    .foregroundStyle(MactermTheme.fgMuted)
+                                    .foregroundStyle(palette.fgMuted)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
@@ -269,17 +273,17 @@ struct AgentMessageAttachmentsView: View {
                         Spacer(minLength: 4)
                         Text(verbatim: attachment.formattedByteCount)
                             .font(appearance.captionFont())
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                             .monospacedDigit()
                             .fixedSize()
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: min(maxWidth, 320), alignment: .leading)
-                    .background(MactermTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(MactermTheme.border)
+                            .strokeBorder(palette.border)
                             .allowsHitTesting(false)
                     }
                 }
@@ -295,16 +299,16 @@ struct AgentMessageAttachmentsView: View {
         VStack(spacing: 6) {
             Image(systemName: "photo")
                 .font(.title2)
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
             Text(verbatim: name)
                 .font(appearance.captionFont())
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(MactermTheme.surface)
+        .background(palette.surface)
     }
 
     private func singleImageBoxSize(for image: NSImage?) -> CGSize {
@@ -349,14 +353,18 @@ struct AgentAttachmentPreviewSheet: View {
         return context.attachments[currentIndex]
     }
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     var body: some View {
         VStack(spacing: 0) {
             header
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             content
         }
-        .foregroundStyle(MactermTheme.fg)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)))
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
+        .background(palette.bg)
+        .environment(\.colorScheme, palette.colorScheme)
         .frame(minWidth: 540, idealWidth: 740, minHeight: 420, idealHeight: 580)
         .onChange(of: selectedID) { _, _ in
             zoomScale = nil
@@ -367,7 +375,7 @@ struct AgentAttachmentPreviewSheet: View {
         HStack(spacing: 10) {
             if let attachment = currentAttachment {
                 Image(systemName: attachment.isImage ? "photo" : "doc.text")
-                    .foregroundStyle(MactermTheme.accent)
+                    .foregroundStyle(palette.accent)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: attachment.name)
@@ -376,7 +384,7 @@ struct AgentAttachmentPreviewSheet: View {
                         .truncationMode(.middle)
                     Text(verbatim: subtitle(for: attachment))
                         .font(appearance.captionFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                         .lineLimit(1)
                 }
             }
@@ -396,7 +404,7 @@ struct AgentAttachmentPreviewSheet: View {
                     Text(verbatim: "\(currentIndex + 1) / \(context.attachments.count)")
                         .font(appearance.captionFont())
                         .monospacedDigit()
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                         .padding(.horizontal, 4)
 
                     Button {
@@ -506,14 +514,15 @@ struct AgentAttachmentPreviewSheet: View {
                             zoomScale = nil
                         }
                 }
-                .background(MactermTheme.bg)
+                .compactOverlayScroller()
+                .background(palette.bg)
             } else {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
                     .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(MactermTheme.bg)
+                    .background(palette.bg)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
                         zoomScale = 1.0
@@ -523,13 +532,13 @@ struct AgentAttachmentPreviewSheet: View {
             VStack(spacing: 8) {
                 Image(systemName: "photo")
                     .font(.largeTitle)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                 Text("Could not render image preview.")
                     .font(appearance.calloutFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MactermTheme.bg)
+            .background(palette.bg)
         }
     }
 
@@ -542,7 +551,8 @@ struct AgentAttachmentPreviewSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
         }
-        .background(MactermTheme.bg)
+        .compactOverlayScroller()
+        .background(palette.bg)
     }
 
     private func subtitle(for attachment: AgentAttachment) -> String {

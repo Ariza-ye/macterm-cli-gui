@@ -5518,6 +5518,22 @@
         }
       }
     },
+    "Jump to Question" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "질문으로 이동"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跳转到该问题"
+          }
+        }
+      }
+    },
     "Jump to Top" : {
       "localizations" : {
         "ko" : {
@@ -6598,6 +6614,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "管理密码"
+          }
+        }
+      }
+    },
+    "Match Terminal" : {
+      "comment" : "Agent GUI theme matching the active terminal theme",
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널과 동일"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随终端"
           }
         }
       }
@@ -11492,6 +11525,38 @@
         }
       }
     },
+    "Show Less" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "접기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起"
+          }
+        }
+      }
+    },
+    "Show More" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "더 보기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开"
+          }
+        }
+      }
+    },
     "Show Project Insights button" : {
       "localizations" : {
         "ko" : {
@@ -13112,6 +13177,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "网页目标不包含有效的主机。"
+          }
+        }
+      }
+    },
+    "Theme" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "테마"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题"
           }
         }
       }

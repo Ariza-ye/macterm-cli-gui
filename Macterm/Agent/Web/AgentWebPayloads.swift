@@ -163,6 +163,9 @@ enum AgentTranscriptStrings {
             "copyMessage": String(localized: "Copy Message"),
             "loadMore": String(localized: "Load More"),
             "latest": String(localized: "Jump to Latest"),
+            "jumpToQuestion": String(localized: "Jump to Question"),
+            "showMore": String(localized: "Show More"),
+            "showLess": String(localized: "Show Less"),
             "tools": String(localized: "Tool Activity"),
             "working": String(localized: "Agent is working"),
             "sending": String(localized: "Sending…"),
@@ -178,22 +181,39 @@ enum AgentTranscriptStrings {
 enum AgentWebTheme {
     @MainActor
     static func variables(appearance: AgentAppearance) -> [String: String] {
-        let colorAppearance = NSAppearance(named: MactermTheme.colorScheme == .dark ? .darkAqua : .aqua)
+        let palette = appearance.palette
+        let colorAppearance = palette.nsAppearance
+        let surfaceValue = palette.usesTerminalFallbackSurfaceCSS
+            ? "color-mix(in srgb, var(--fg) 4%, var(--bg))"
+            : css(palette.nsSurface, appearance: colorAppearance)
+        let hoverValue = palette.usesTerminalFallbackSurfaceCSS
+            ? "color-mix(in srgb, var(--fg) 7%, var(--bg))"
+            : css(palette.nsHover, appearance: colorAppearance)
         return [
-            "--bg": css(MactermTheme.nsConfiguredBg, appearance: colorAppearance),
-            "--fg": css(MactermTheme.nsFg, appearance: colorAppearance),
-            "--muted": css(MactermTheme.nsFgMuted, appearance: colorAppearance),
-            "--border": css(MactermTheme.nsBorder, appearance: colorAppearance),
-            "--accent": css(MactermTheme.nsAccent, appearance: colorAppearance),
-            "--success": css(NSColor(MactermTheme.success), appearance: colorAppearance),
-            "--warning": css(NSColor(MactermTheme.warning), appearance: colorAppearance),
-            "--failure": css(NSColor(MactermTheme.failure), appearance: colorAppearance),
+            "--bg": css(palette.nsBg, appearance: colorAppearance),
+            "--fg": css(palette.nsFg, appearance: colorAppearance),
+            "--muted": css(palette.nsFgMuted, appearance: colorAppearance),
+            "--border": css(palette.nsBorder, appearance: colorAppearance),
+            "--surface": surfaceValue,
+            "--hover": hoverValue,
+            "--accent": css(palette.nsAccent, appearance: colorAppearance),
+            "--accent-soft": css(palette.nsAccentSoft, appearance: colorAppearance),
+            "--success": css(palette.nsSuccess, appearance: colorAppearance),
+            "--warning": css(palette.nsWarning, appearance: colorAppearance),
+            "--failure": css(palette.nsFailure, appearance: colorAppearance),
+            "--syntax-keyword": css(palette.nsSyntaxKeyword, appearance: colorAppearance),
+            "--syntax-string": css(palette.nsSyntaxString, appearance: colorAppearance),
+            "--syntax-number": css(palette.nsSyntaxNumber, appearance: colorAppearance),
+            "--syntax-function": css(palette.nsSyntaxFunction, appearance: colorAppearance),
+            "--syntax-type": css(palette.nsSyntaxType, appearance: colorAppearance),
+            "--syntax-comment": css(palette.nsSyntaxComment, appearance: colorAppearance),
+            "--syntax-deletion": css(palette.nsSyntaxDeletion, appearance: colorAppearance),
             "--body-font": bodyFontFamily(appearance: appearance),
             "--code-font": codeFontFamily(appearance: appearance),
             "--font-size": "\(appearance.fontSize)px",
             "--line-spacing": "\(appearance.lineSpacing)px",
             "--content-width": appearance.contentWidth.maxWidth.map { "\($0)px" } ?? "100%",
-            "color-scheme": MactermTheme.colorScheme == .dark ? "dark" : "light",
+            "color-scheme": palette.colorScheme == .dark ? "dark" : "light",
         ]
     }
 

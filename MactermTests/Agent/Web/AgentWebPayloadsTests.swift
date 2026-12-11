@@ -61,6 +61,28 @@ struct AgentWebPayloadsTests {
     }
 
     @Test
+    func dark_themes_emit_complete_css_variable_sets_matching_terminal_keys() throws {
+        let terminalVars = AgentWebTheme.variables(appearance: .default)
+        let expectedKeys = Set(terminalVars.keys)
+        var backgrounds = Set<String>()
+
+        for theme in AgentTheme.darkThemes {
+            var appearance = AgentAppearance.default
+            appearance.theme = theme
+            let vars = AgentWebTheme.variables(appearance: appearance)
+            #expect(Set(vars.keys) == expectedKeys, "\(theme.rawValue) emitted mismatched CSS keys")
+            #expect(vars["color-scheme"] == "dark")
+            let bg = try #require(vars["--bg"])
+            let surface = try #require(vars["--surface"])
+            #expect(bg.hasPrefix("rgba("))
+            #expect(surface.hasPrefix("rgba("))
+            #expect(bg != surface)
+            backgrounds.insert(bg)
+        }
+        #expect(backgrounds.count == AgentTheme.darkThemes.count)
+    }
+
+    @Test
     func row_pagination_never_splits_a_contiguous_tool_group() {
         var rows: [AgentBridge.Row] = [
             AgentBridge.Row(id: "u0", kind: .user, text: "hi"),

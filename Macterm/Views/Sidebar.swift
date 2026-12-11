@@ -310,6 +310,7 @@ struct SidebarContent: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .compactOverlayScroller(scope: .outline)
         .contentMargins(.top, SidebarLayoutMetrics.topContentMargin, for: .scrollContent)
         .sidebarScrollEdgeEffects(enabled: forcesScrollEdgeEffects)
         .scrollPosition(id: Binding(

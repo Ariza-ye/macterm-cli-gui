@@ -17,12 +17,14 @@ struct AgentAppearanceTests {
         #expect(settings.fontSize == AgentAppearance.defaultFontSize)
         #expect(settings.lineSpacing == AgentAppearance.defaultLineSpacing)
         #expect(settings.contentWidth == .standard)
+        #expect(settings.theme == .terminal)
 
         settings.fontFamily = "Helvetica Neue"
         settings.codeFontFamily = "Menlo"
         settings.fontSize = 16
         settings.lineSpacing = 6
         settings.contentWidth = .wide
+        settings.theme = .tokyoNight
         #expect(!settings.isDefault)
 
         let reloaded = AgentAppearanceSettings(defaults: defaults)
@@ -31,9 +33,11 @@ struct AgentAppearanceTests {
         #expect(reloaded.fontSize == 16)
         #expect(reloaded.lineSpacing == 6)
         #expect(reloaded.contentWidth == .wide)
+        #expect(reloaded.theme == .tokyoNight)
 
         reloaded.resetToDefaults()
         #expect(reloaded.isDefault)
+        #expect(reloaded.theme == .terminal)
 
         let afterReset = AgentAppearanceSettings(defaults: defaults)
         #expect(afterReset.appearance == .default)
@@ -44,10 +48,12 @@ struct AgentAppearanceTests {
         let defaults = IsolatedDefaults.make()
         defaults.set(99.0, forKey: AgentAppearanceSettings.Keys.fontSize.name)
         defaults.set(-4.0, forKey: AgentAppearanceSettings.Keys.lineSpacing.name)
+        defaults.set("unknown-theme", forKey: AgentAppearanceSettings.Keys.theme.name)
 
         let settings = AgentAppearanceSettings(defaults: defaults)
         #expect(settings.fontSize == AgentAppearance.fontSizeRange.upperBound)
         #expect(settings.lineSpacing == AgentAppearance.lineSpacingRange.lowerBound)
+        #expect(settings.theme == .terminal)
 
         settings.fontSize = 4
         #expect(settings.fontSize == AgentAppearance.fontSizeRange.lowerBound)

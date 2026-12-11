@@ -5,7 +5,7 @@ import { markdown, StreamingBlocks } from "../src/markdown/streamingBlocks.ts";
 
 (globalThis as any).window = {};
 const { TranscriptStore } = await import("../src/bridge/hostBridge.ts");
-const { groupRows, readAnchor, restoreAnchor } = await import("../src/components/transcriptState.ts");
+const { computeStickyQuestion, groupRows, readAnchor, restoreAnchor } = await import("../src/components/transcriptState.ts");
 const { renderTokens } = await import("../src/markdown/tokenTree.ts");
 
 function collectVNodes(node: any, out: any[] = []): any[] {
@@ -312,4 +312,53 @@ test("katex renders formulas safely with trust disabled and tolerates broken syn
 
   const brokenHtml = katex.renderToString("\\frac{1}{", options);
   assert.ok(brokenHtml.length > 0);
+});
+
+test("computeStickyQuestion pins current question, pushes smoothly for next, and handles tall prompts", () => {
+  const makeUser = (id: string, top: number, height: number) => ({
+    dataset: { stickyQuestionId: id },
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+  });
+
+  // Before scrolling past the first question.
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", 24, 48), makeUser("u2", 520, 48)], 56, 8, 96),
+    { rowId: null, offsetY: 0 },
+  );
+
+  // First short question reaches the top inset and locks in.
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", 8, 48), makeUser("u2", 500, 48)], 56, 8, 96),
+    { rowId: "u1", offsetY: 0 },
+  );
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -320, 48), makeUser("u2", 180, 48)], 56, 8, 96),
+    { rowId: "u1", offsetY: 0 },
+  );
+
+  // Next question approaches the pinned bar bottom edge (56 + 8 = 64px) and pushes u1 upward.
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -460, 48), makeUser("u2", 34, 48)], 56, 8, 96),
+    { rowId: "u1", offsetY: -30 },
+  );
+
+  // Next short question crosses top inset and takes over immediately.
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -492, 48), makeUser("u2", 8, 48)], 56, 8, 96),
+    { rowId: "u2", offsetY: 0 },
+  );
+
+  // Tall next question pushes u1 away, stays unpinned while visible, then pins once its bottom passes barHeight.
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -500, 48), makeUser("u2", 4, 200)], 56, 8, 96),
+    { rowId: null, offsetY: 0 },
+  );
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -600, 48), makeUser("u2", -96, 200)], 56, 8, 96),
+    { rowId: null, offsetY: 0 },
+  );
+  assert.deepEqual(
+    computeStickyQuestion(0, [makeUser("u1", -660, 48), makeUser("u2", -144, 200)], 56, 8, 96),
+    { rowId: "u2", offsetY: 0 },
+  );
 });

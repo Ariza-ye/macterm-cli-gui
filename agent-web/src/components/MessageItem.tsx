@@ -1,17 +1,80 @@
 import { memo } from "preact/compat";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Row, Status } from "../bridge/protocol";
 import { post } from "../bridge/hostBridge";
 import { CopyIcon, Markdown } from "../markdown/renderer";
 
 type Strings = Record<string, string>;
 
-export const MessageItem = memo(({ row, agentName, strings, streaming }: {
-  row: Row; agentName: string; strings: Strings; streaming: boolean;
+function UserMessageText({ rowId, text, strings, onToggle }: {
+  rowId: string;
+  text: string;
+  strings: Strings;
+  onToggle?: (expanded: boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const textRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    setExpanded(false);
+  }, [rowId]);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (!expanded) {
+        setOverflows(el.scrollHeight > el.clientHeight + 1);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [rowId, text, expanded]);
+
+  const toggle = (next: boolean) => {
+    onToggle?.(next);
+    setExpanded(next);
+  };
+
+  const collapsed = !expanded;
+  const canExpand = collapsed && overflows;
+
+  return <>
+    <div
+      ref={textRef}
+      class={`user-text${collapsed ? " is-clamped" : ""}${canExpand ? " is-expandable" : ""}`}
+      onClick={() => {
+        if (!canExpand) return;
+        if (document.getSelection()?.isCollapsed === false) return;
+        toggle(true);
+      }}
+    >
+      {text}
+    </div>
+    {(overflows || expanded) && <div class="user-text-toggle-row">
+      <button
+        type="button"
+        class="user-text-toggle"
+        aria-expanded={expanded}
+        onClick={() => toggle(!expanded)}
+      >
+        {expanded ? (strings.showLess || "Show Less") : (strings.showMore || "Show More")}
+      </button>
+    </div>}
+  </>;
+}
+
+export const MessageItem = memo(({ row, agentName, strings, streaming, onUserToggle }: {
+  row: Row; agentName: string; strings: Strings; streaming: boolean; onUserToggle?: (expanded: boolean) => void;
 }) => <article class={`message message-${row.kind}`} data-row-id={row.id} data-message-id={row.id}>
   {row.kind === "assistant" && <div class="message-author"><span class="agent-mark" aria-hidden="true">✳</span><span>{agentName}</span></div>}
-  <div class="message-content">
+  <div class="message-content" data-sticky-question-id={row.kind === "user" ? row.id : undefined}>
     {row.text && (row.kind === "user"
-      ? <div class="user-text">{row.text}</div>
+      ? <UserMessageText rowId={row.id} text={row.text} strings={strings} onToggle={onUserToggle} />
       : <Markdown source={row.text} streaming={streaming} copy={strings.copy} />)}
     {row.attachments.length > 0 && <div class="attachment-strip">{row.attachments.map(attachment =>
       <button key={attachment.id} type="button" class={`attachment attachment-${attachment.kind}`}
@@ -74,3 +137,66 @@ export function ProgressFooter({ status, strings }: { status: Status; strings: S
     {blocked && <span aria-hidden="true">↳</span>}<span>{label}</span>
   </div>;
 }
+
+export const StickyQuestionBar = memo(({ row, strings, onJump, onHeightChange }: {
+  row: Row;
+  strings: Strings;
+  onJump: (rowId: string) => void;
+  onHeightChange?: () => void;
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const textRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    setExpanded(false);
+  }, [row.id]);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el || expanded) return;
+    setTruncated(el.scrollHeight > el.clientHeight + 1);
+  }, [row.id, row.text, expanded]);
+
+  useLayoutEffect(() => {
+    onHeightChange?.();
+  }, [row.id, expanded, onHeightChange]);
+
+  const trimmedText = row.text.trim();
+  const attachmentLabel = row.attachments.length === 1
+    ? row.attachments[0].name
+    : row.attachments.length > 1
+      ? `${row.attachments[0].name} (+${row.attachments.length - 1})`
+      : "";
+  const jumpLabel = strings.jumpToQuestion || strings.you || "Jump to Question";
+
+  const onBodyClick = () => {
+    if (trimmedText && (truncated || expanded)) {
+      setExpanded(prev => !prev);
+    } else {
+      onJump(row.id);
+    }
+  };
+
+  return <div class="sticky-question-inner">
+    <div class={`sticky-question-pill${expanded ? " is-expanded" : ""}`} data-message-id={row.id}>
+      <button
+        type="button"
+        class="sticky-question-body"
+        aria-expanded={trimmedText && (truncated || expanded) ? expanded : undefined}
+        title={trimmedText || attachmentLabel}
+        onClick={onBodyClick}
+      >
+        {trimmedText && <div class={`sticky-question-text${expanded ? " is-expanded" : ""}`} ref={textRef}>{trimmedText}</div>}
+        {attachmentLabel && <span class="sticky-question-attachments">{attachmentLabel}</span>}
+      </button>
+      <button
+        type="button"
+        class="sticky-question-jump"
+        aria-label={jumpLabel}
+        title={jumpLabel}
+        onClick={() => onJump(row.id)}
+      >↑</button>
+    </div>
+  </div>;
+});

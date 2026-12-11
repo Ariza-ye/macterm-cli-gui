@@ -20,10 +20,11 @@ struct AgentPaneView: View {
 
     var body: some View {
         let appearance = appearanceSettings.appearance
+        let palette = appearance.palette
         GeometryReader { pane in
             VStack(spacing: 0) {
-                header(appearance: appearance)
-                Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+                header(appearance: appearance, palette: palette)
+                Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
                 transcript(appearance: appearance)
                 if let permission = bridge.pendingPermissions.first {
                     AgentPermissionCard(
@@ -47,14 +48,16 @@ struct AgentPaneView: View {
                 }
                 composer(
                     maxEditorHeight: min(240, max(appearance.composerMinHeight, pane.size.height * 0.4)),
-                    appearance: appearance
+                    appearance: appearance,
+                    palette: palette
                 )
             }
         }
-        .foregroundStyle(MactermTheme.fg)
-        .tint(MactermTheme.accent)
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)))
+        .background(palette.bg)
+        .environment(\.colorScheme, palette.colorScheme)
         .sheet(item: $previewContext) { context in
             AgentAttachmentPreviewSheet(context: context, appearance: appearance)
         }
@@ -133,7 +136,7 @@ struct AgentPaneView: View {
         }
     }
 
-    private func header(appearance: AgentAppearance) -> some View {
+    private func header(appearance: AgentAppearance, palette: AgentThemePalette) -> some View {
         HStack(spacing: 8) {
             if let icon = bridge.provider.icon {
                 Image(icon.rawValue)
@@ -146,7 +149,7 @@ struct AgentPaneView: View {
             } else {
                 Image(systemName: "bubble.left.and.text.bubble.right")
                     .font(.body.weight(.medium))
-                    .foregroundStyle(MactermTheme.accent)
+                    .foregroundStyle(palette.accent)
                     .accessibilityHidden(true)
             }
             Text(verbatim: bridge.provider.displayName).font(appearance.headlineFont)
@@ -154,12 +157,12 @@ struct AgentPaneView: View {
             if !bridge.pendingPermissions.isEmpty {
                 Text("Permission Required")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.warning)
+                    .foregroundStyle(palette.warning)
                     .lineLimit(1)
             } else if bridge.isWaiting {
                 Text("Continue in Terminal")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.warning)
+                    .foregroundStyle(palette.warning)
                     .lineLimit(1)
             } else if bridge.isBusy {
                 ProgressView().controlSize(.mini).accessibilityLabel(Text("Agent is working"))
@@ -198,6 +201,7 @@ struct AgentPaneView: View {
                     AgentSessionHistoryPopover(
                         bridge: bridge,
                         surface: surface,
+                        palette: palette,
                         initialQuery: historyInitialQuery,
                         onSelect: { sessionID in
                             isHistoryPresented = false
@@ -259,7 +263,7 @@ struct AgentPaneView: View {
         .padding(.vertical, 10)
     }
 
-    private func composer(maxEditorHeight: CGFloat, appearance: AgentAppearance) -> some View {
+    private func composer(maxEditorHeight: CGFloat, appearance: AgentAppearance, palette: AgentThemePalette) -> some View {
         VStack(spacing: 4) {
             if !bridge.draftAttachments.isEmpty {
                 AgentComposerAttachmentsBar(
@@ -283,6 +287,7 @@ struct AgentPaneView: View {
                 focus: focus,
                 isEditable: !surface.isReadOnly && !bridge.isExiting,
                 font: appearance.bodyNSFont(),
+                palette: palette,
                 minHeight: appearance.composerMinHeight,
                 maxHeight: maxEditorHeight,
                 submit: { submitDraft() },
@@ -293,16 +298,16 @@ struct AgentPaneView: View {
                     : nil
             )
             if hasComposerStatus {
-                composerStatus
+                composerStatus(palette: palette)
                     .font(appearance.captionFont())
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
             }
             HStack(spacing: 6) {
-                addAttachmentButton
+                addAttachmentButton(palette: palette)
                 if hasComposerControls {
-                    composerControls
+                    composerControls(palette: palette)
                 }
                 Spacer(minLength: 4)
                 if bridge.isBusy {
@@ -331,10 +336,10 @@ struct AgentPaneView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
         }
-        .background(MactermTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(isDropTargeted ? MactermTheme.accent : MactermTheme.border, lineWidth: isDropTargeted ? 1.5 : 1)
+                .strokeBorder(isDropTargeted ? palette.accent : palette.border, lineWidth: isDropTargeted ? 1.5 : 1)
                 .allowsHitTesting(false)
         }
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
@@ -346,7 +351,7 @@ struct AgentPaneView: View {
         .padding(.top, 4)
     }
 
-    private var addAttachmentButton: some View {
+    private func addAttachmentButton(palette: AgentThemePalette) -> some View {
         let canAttach = !surface.isReadOnly && !bridge.isExiting && bridge.pendingSend == nil
         return Menu {
             Button {
@@ -362,12 +367,12 @@ struct AgentPaneView: View {
         } label: {
             Image(systemName: "plus")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(MactermTheme.fg)
+                .foregroundStyle(palette.fg)
                 .frame(width: 24, height: 22)
-                .background(MactermTheme.bg, in: RoundedRectangle(cornerRadius: 6))
+                .background(palette.bg, in: RoundedRectangle(cornerRadius: 6))
                 .overlay {
                     RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(MactermTheme.border)
+                        .strokeBorder(palette.border)
                         .allowsHitTesting(false)
                 }
         }
@@ -402,10 +407,11 @@ struct AgentPaneView: View {
     }
 
     @ViewBuilder
-    private var composerControls: some View {
+    private func composerControls(palette: AgentThemePalette) -> some View {
         if let mode = bridge.modeOption {
             AgentConfigControl(
                 option: mode,
+                palette: palette,
                 isPending: bridge.pendingConfigID == mode.id,
                 isDisabled: !canStartAction || mode.options.count <= 1,
                 allowsTruncation: false,
@@ -415,6 +421,7 @@ struct AgentPaneView: View {
         if let model = bridge.modelOption {
             AgentConfigControl(
                 option: model,
+                palette: palette,
                 isPending: bridge.pendingConfigID == model.id,
                 isDisabled: !canStartAction || model.options.count <= 1,
                 allowsTruncation: true,
@@ -425,6 +432,7 @@ struct AgentPaneView: View {
         ForEach(bridge.speedOptions) { speed in
             AgentConfigControl(
                 option: speed,
+                palette: palette,
                 isPending: bridge.pendingConfigID == speed.id,
                 isDisabled: !canStartAction || speed.options.count <= 1,
                 allowsTruncation: false,
@@ -434,21 +442,21 @@ struct AgentPaneView: View {
     }
 
     @ViewBuilder
-    private var composerStatus: some View {
+    private func composerStatus(palette: AgentThemePalette) -> some View {
         if surface.isReadOnly {
-            Label("Read-Only", systemImage: "lock").foregroundStyle(MactermTheme.fgMuted)
+            Label("Read-Only", systemImage: "lock").foregroundStyle(palette.fgMuted)
         } else if let attachmentError = bridge.attachmentError {
-            Text(verbatim: attachmentError.localizedMessage).foregroundStyle(MactermTheme.failure)
+            Text(verbatim: attachmentError.localizedMessage).foregroundStyle(palette.failure)
         } else if bridge.sendRejected {
-            Text("The agent did not confirm the message.").foregroundStyle(MactermTheme.failure)
+            Text("The agent did not confirm the message.").foregroundStyle(palette.failure)
         } else if bridge.configRejected {
-            Text("The agent did not apply the setting.").foregroundStyle(MactermTheme.failure)
+            Text("The agent did not apply the setting.").foregroundStyle(palette.failure)
         } else if bridge.newConversationRejected {
-            Text("The agent did not start a new conversation.").foregroundStyle(MactermTheme.failure)
+            Text("The agent did not start a new conversation.").foregroundStyle(palette.failure)
         } else if bridge.resumeSessionRejected {
-            Text("The agent did not resume the conversation.").foregroundStyle(MactermTheme.failure)
+            Text("The agent did not resume the conversation.").foregroundStyle(palette.failure)
         } else if bridge.isDraftTooLong {
-            Text("The message is too long.").foregroundStyle(MactermTheme.failure)
+            Text("The message is too long.").foregroundStyle(palette.failure)
         }
     }
 
@@ -603,6 +611,7 @@ struct AgentPaneView: View {
 private struct AgentSessionHistoryPopover: View {
     @Bindable var bridge: AgentBridge
     let surface: PaneSurface
+    let palette: AgentThemePalette
     let initialQuery: String
     let onSelect: (String) -> Void
 
@@ -646,7 +655,7 @@ private struct AgentSessionHistoryPopover: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .accessibilityHidden(true)
                 TextField("Search conversations", text: $query)
                     .textFieldStyle(.plain)
@@ -663,7 +672,7 @@ private struct AgentSessionHistoryPopover: View {
                         query = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                     }
                     .buttonStyle(.plain)
                     .pointingHandCursor()
@@ -677,7 +686,7 @@ private struct AgentSessionHistoryPopover: View {
                     } else {
                         Image(systemName: "arrow.clockwise")
                             .font(.caption)
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                     }
                 }
                 .buttonStyle(.plain)
@@ -688,12 +697,14 @@ private struct AgentSessionHistoryPopover: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             content
         }
         .frame(width: 380, height: 400)
-        .foregroundStyle(MactermTheme.fg)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)))
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
+        .background(palette.bg)
+        .environment(\.colorScheme, palette.colorScheme)
         .onAppear {
             query = initialQuery
             searchFocused = true
@@ -709,14 +720,14 @@ private struct AgentSessionHistoryPopover: View {
                 ProgressView().controlSize(.small)
                 Text("Loading conversations…")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if bridge.sessionsLoadFailed, bridge.sessions.isEmpty {
             VStack(spacing: 10) {
                 Text("Could not load conversations.")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                 Button("Retry") {
                     bridge.loadSessions(from: surface)
                 }
@@ -728,7 +739,7 @@ private struct AgentSessionHistoryPopover: View {
         } else if items.isEmpty {
             Text(bridge.sessions.isEmpty ? "No previous conversations" : "No matching conversations")
                 .font(.callout)
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
@@ -762,6 +773,7 @@ private struct AgentSessionHistoryPopover: View {
                 }
                 .padding(6)
             }
+            .compactOverlayScroller()
         }
     }
 
@@ -774,7 +786,7 @@ private struct AgentSessionHistoryPopover: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(MactermTheme.accent)
+                    .foregroundStyle(palette.accent)
                     .opacity(isCurrent ? 1 : 0)
                     .frame(width: 12)
                     .padding(.top, 3)
@@ -793,11 +805,11 @@ private struct AgentSessionHistoryPopover: View {
                         }
                         if isCurrent {
                             Text("Current")
-                                .foregroundStyle(MactermTheme.accent)
+                                .foregroundStyle(palette.accent)
                         }
                     }
                     .font(.caption)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -806,7 +818,7 @@ private struct AgentSessionHistoryPopover: View {
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isHovered ? MactermTheme.accentSoft : (isCurrent ? MactermTheme.surface : Color.clear),
+                isHovered ? palette.accentSoft : (isCurrent ? palette.surface : Color.clear),
                 in: RoundedRectangle(cornerRadius: 6)
             )
             .contentShape(Rectangle())
@@ -833,6 +845,7 @@ private struct AgentSessionHistoryPopover: View {
 
 private struct AgentConfigControl: View {
     let option: AgentBridge.ConfigOption
+    let palette: AgentThemePalette
     let isPending: Bool
     let isDisabled: Bool
     let allowsTruncation: Bool
@@ -853,6 +866,7 @@ private struct AgentConfigControl: View {
                 .popover(isPresented: $showingPopover, arrowEdge: .top) {
                     AgentSearchableOptionPopover(
                         option: option,
+                        palette: palette,
                         onSelect: { value in
                             showingPopover = false
                             onSelect(value)
@@ -916,7 +930,7 @@ private struct AgentConfigControl: View {
             } else {
                 Image(systemName: iconName)
                     .font(.caption)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .accessibilityHidden(true)
             }
             Text(verbatim: option.currentDisplayName)
@@ -926,15 +940,15 @@ private struct AgentConfigControl: View {
             if showsChevron {
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .accessibilityHidden(true)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(MactermTheme.bg, in: RoundedRectangle(cornerRadius: 6))
+        .background(palette.bg, in: RoundedRectangle(cornerRadius: 6))
         .overlay {
-            RoundedRectangle(cornerRadius: 6).strokeBorder(MactermTheme.border).allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 6).strokeBorder(palette.border).allowsHitTesting(false)
         }
     }
 
@@ -976,6 +990,7 @@ private struct AgentConfigControl: View {
 
 private struct AgentSearchableOptionPopover: View {
     let option: AgentBridge.ConfigOption
+    let palette: AgentThemePalette
     let onSelect: (String) -> Void
     @State private var query = ""
     @State private var hoveredValue: String?
@@ -999,7 +1014,7 @@ private struct AgentSearchableOptionPopover: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .accessibilityHidden(true)
                 TextField("Search", text: $query)
                     .textFieldStyle(.plain)
@@ -1016,7 +1031,7 @@ private struct AgentSearchableOptionPopover: View {
                         query = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                     }
                     .buttonStyle(.plain)
                     .pointingHandCursor()
@@ -1025,12 +1040,12 @@ private struct AgentSearchableOptionPopover: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             let choices = filteredChoices
             if choices.isEmpty {
                 Text("No matching options")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
@@ -1041,7 +1056,7 @@ private struct AgentSearchableOptionPopover: View {
                                 if let group = section.group {
                                     Text(verbatim: group)
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(MactermTheme.fgMuted)
+                                        .foregroundStyle(palette.fgMuted)
                                         .padding(.horizontal, 10)
                                         .padding(.top, 8)
                                         .padding(.bottom, 2)
@@ -1054,6 +1069,7 @@ private struct AgentSearchableOptionPopover: View {
                         }
                         .padding(6)
                     }
+                    .compactOverlayScroller()
                     .onAppear {
                         searchFocused = true
                         proxy.scrollTo(option.currentValue, anchor: .center)
@@ -1062,8 +1078,10 @@ private struct AgentSearchableOptionPopover: View {
             }
         }
         .frame(width: 340, height: 340)
-        .foregroundStyle(MactermTheme.fg)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)))
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
+        .background(palette.bg)
+        .environment(\.colorScheme, palette.colorScheme)
     }
 
     private func choiceRow(_ choice: AgentBridge.ConfigOption.Choice) -> some View {
@@ -1075,7 +1093,7 @@ private struct AgentSearchableOptionPopover: View {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(MactermTheme.accent)
+                    .foregroundStyle(palette.accent)
                     .opacity(isSelected ? 1 : 0)
                     .frame(width: 12)
                     .accessibilityHidden(true)
@@ -1089,7 +1107,7 @@ private struct AgentSearchableOptionPopover: View {
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isHovered ? MactermTheme.accentSoft : (isSelected ? MactermTheme.surface : Color.clear),
+                isHovered ? palette.accentSoft : (isSelected ? palette.surface : Color.clear),
                 in: RoundedRectangle(cornerRadius: 6)
             )
             .contentShape(Rectangle())
@@ -1154,12 +1172,14 @@ private struct AgentPermissionCard: View {
         return nil
     }
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "hand.raised.fill")
                     .font(appearance.calloutFont())
-                    .foregroundStyle(MactermTheme.warning)
+                    .foregroundStyle(palette.warning)
                     .accessibilityHidden(true)
                 Text(verbatim: request.title)
                     .font(appearance.calloutFont(weight: .semibold))
@@ -1169,10 +1189,10 @@ private struct AgentPermissionCard: View {
                     Text(verbatim: "+\(remainingCount)")
                         .font(appearance.captionFont())
                         .monospacedDigit()
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(MactermTheme.bg, in: Capsule())
+                        .background(palette.bg, in: Capsule())
                 }
                 if isPending {
                     ProgressView().controlSize(.mini)
@@ -1192,18 +1212,19 @@ private struct AgentPermissionCard: View {
                     ScrollView {
                         detailsText
                     }
+                    .compactOverlayScroller()
                 }
                 .frame(maxHeight: 140)
-                .background(MactermTheme.bg, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.bg, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(MactermTheme.border).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border).allowsHitTesting(false)
                 }
             }
 
             if isRejected {
                 Text("The agent did not confirm the permission response.")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.failure)
+                    .foregroundStyle(palette.failure)
             }
 
             AgentPermissionActionLayout(horizontalSpacing: 8, verticalSpacing: 6) {
@@ -1221,10 +1242,10 @@ private struct AgentPermissionCard: View {
             }
         }
         .padding(12)
-        .background(MactermTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(MactermTheme.warning.opacity(0.45))
+                .strokeBorder(palette.warning.opacity(0.45))
                 .allowsHitTesting(false)
         }
     }
@@ -1376,6 +1397,8 @@ private struct AgentTranscript: View {
     @State private var followsBottom = true
     @State private var pendingAnchorID: String?
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     private var isWorking: Bool {
         isPendingSend || isBusy || isWaiting
     }
@@ -1384,13 +1407,14 @@ private struct AgentTranscript: View {
         GeometryReader { viewport in
             let columnWidth = appearance.contentWidth.resolvedWidth(for: viewport.size.width)
             if rows.isEmpty, !isWorking {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .center, spacing: 8) {
                     Text("Start a conversation").font(appearance.emptyTitleFont)
                     Text("Ask a question or describe a task.")
                         .font(appearance.bodyFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                 }
-                .frame(maxWidth: columnWidth, alignment: .leading)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: columnWidth, alignment: .center)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let currentEntries = entries
@@ -1400,6 +1424,7 @@ private struct AgentTranscript: View {
                 let lastEntry = currentEntries.last
                 AgentTranscriptScroll(
                     viewportHeight: viewport.size.height,
+                    palette: palette,
                     followsBottom: $followsBottom,
                     pendingAnchorID: $pendingAnchorID
                 ) {
@@ -1462,7 +1487,7 @@ private struct AgentTranscript: View {
         HStack(spacing: 10) {
             Text("\(hiddenCount) earlier items hidden")
                 .font(appearance.captionFont())
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
                 .monospacedDigit()
             Button {
                 loadMore(anchorID: anchorID, entryIDs: entryIDs)
@@ -1504,24 +1529,24 @@ private struct AgentTranscript: View {
         VStack(alignment: .leading, spacing: 6) {
             if showHeader {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkle").foregroundStyle(MactermTheme.accent).accessibilityHidden(true)
-                    Text(verbatim: agentName).foregroundStyle(MactermTheme.fgMuted)
+                    Image(systemName: "sparkle").foregroundStyle(palette.accent).accessibilityHidden(true)
+                    Text(verbatim: agentName).foregroundStyle(palette.fgMuted)
                 }
                 .font(appearance.captionFont(weight: .semibold))
             }
             HStack(spacing: 8) {
                 if isWaiting {
                     Image(systemName: "terminal")
-                        .foregroundStyle(MactermTheme.warning)
+                        .foregroundStyle(palette.warning)
                         .accessibilityHidden(true)
                     Text("Continue in Terminal")
-                        .foregroundStyle(MactermTheme.warning)
+                        .foregroundStyle(palette.warning)
                 } else {
                     ProgressView().controlSize(.mini)
                     if isPendingSend {
-                        Text("Sending…").foregroundStyle(MactermTheme.fgMuted)
+                        Text("Sending…").foregroundStyle(palette.fgMuted)
                     } else {
-                        Text("Agent is working").foregroundStyle(MactermTheme.fgMuted)
+                        Text("Agent is working").foregroundStyle(palette.fgMuted)
                     }
                 }
             }
@@ -1565,7 +1590,7 @@ private struct AgentTranscript: View {
         let attachments = row.resolvedAttachments
         if row.kind == .user {
             VStack(alignment: .trailing, spacing: 6) {
-                Text("You").font(appearance.captionFont(weight: .medium)).foregroundStyle(MactermTheme.fgMuted)
+                Text("You").font(appearance.captionFont(weight: .medium)).foregroundStyle(palette.fgMuted)
                 if !attachments.isEmpty {
                     AgentMessageAttachmentsView(
                         attachments: attachments,
@@ -1576,17 +1601,11 @@ private struct AgentTranscript: View {
                     )
                 }
                 if !row.text.isEmpty {
-                    Text(verbatim: row.text)
-                        .font(appearance.bodyFont())
-                        .lineSpacing(appearance.lineSpacingPoints)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(MactermTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10).strokeBorder(MactermTheme.border).allowsHitTesting(false)
-                        }
+                    AgentCollapsibleUserText(
+                        text: row.text,
+                        appearance: appearance,
+                        palette: palette
+                    )
                 }
             }
             .frame(maxWidth: width * 0.84, alignment: .trailing)
@@ -1599,8 +1618,8 @@ private struct AgentTranscript: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkle").foregroundStyle(MactermTheme.accent).accessibilityHidden(true)
-                    Text(verbatim: agentName).foregroundStyle(MactermTheme.fgMuted)
+                    Image(systemName: "sparkle").foregroundStyle(palette.accent).accessibilityHidden(true)
+                    Text(verbatim: agentName).foregroundStyle(palette.fgMuted)
                     if isStreaming {
                         ProgressView().controlSize(.mini).accessibilityLabel(Text("Agent is working"))
                     }
@@ -1628,8 +1647,53 @@ private struct AgentTranscript: View {
     }
 }
 
+private struct AgentCollapsibleUserText: View {
+    private static let collapsedLineLimit = 4
+    private static let collapseCharacterThreshold = 240
+
+    let text: String
+    let appearance: AgentAppearance
+    let palette: AgentThemePalette
+
+    @State private var isExpanded = false
+
+    private var isCollapsible: Bool {
+        text.count > Self.collapseCharacterThreshold
+            || text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > Self.collapsedLineLimit
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(verbatim: text)
+                .font(appearance.bodyFont())
+                .lineSpacing(appearance.lineSpacingPoints)
+                .lineLimit(isCollapsible && !isExpanded ? Self.collapsedLineLimit : nil)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if isCollapsible {
+                Button(isExpanded ? String(localized: "Show Less") : String(localized: "Show More")) {
+                    isExpanded.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(appearance.captionFont(weight: .medium))
+                .foregroundStyle(palette.accent)
+                .pointingHandCursor()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10).strokeBorder(palette.border).allowsHitTesting(false)
+        }
+    }
+}
+
 private struct AgentTranscriptScroll<Content: View>: View {
     let viewportHeight: CGFloat
+    let palette: AgentThemePalette
     @Binding var followsBottom: Bool
     @Binding var pendingAnchorID: String?
     @ViewBuilder let content: () -> Content
@@ -1671,6 +1735,7 @@ private struct AgentTranscriptScroll<Content: View>: View {
                     }
                 }
             }
+            .compactOverlayScroller()
             .overlay(alignment: .bottom) {
                 if !followsBottom {
                     Button(action: jump) {
@@ -1678,7 +1743,7 @@ private struct AgentTranscriptScroll<Content: View>: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .background(Color(nsColor: MactermTheme.nsConfiguredBg), in: RoundedRectangle(cornerRadius: 6))
+                    .background(palette.bg, in: RoundedRectangle(cornerRadius: 6))
                     .pointingHandCursor()
                     .padding(.bottom, 8)
                 }
@@ -1724,6 +1789,8 @@ private struct AgentToolGroup: View {
 
     @State private var contentHeight: CGFloat = 0
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     var body: some View {
         let isScrollable = AgentToolGroupLayout.isScrollable(
             contentHeight: contentHeight,
@@ -1755,6 +1822,7 @@ private struct AgentToolGroup: View {
             .scrollIndicators(isScrollable ? .visible : .hidden)
             .scrollDisabled(!isScrollable)
             .scrollBounceBehavior(.basedOnSize)
+            .compactOverlayScroller()
             .frame(height: listHeight)
             .frame(maxHeight: maxExpandedHeight)
             .padding(.top, 8)
@@ -1765,15 +1833,15 @@ private struct AgentToolGroup: View {
                     .fontWeight(.medium)
                 Text(verbatim: rows.count.formatted())
                     .monospacedDigit()
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                 Spacer(minLength: 0)
                 if let running = rows.last(where: { $0.status == .running }) {
                     Text(verbatim: running.name ?? "")
                         .lineLimit(1)
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                     ProgressView().controlSize(.mini).accessibilityLabel(Text("Agent is working"))
                 } else {
-                    Image(systemName: "checkmark").foregroundStyle(MactermTheme.fgMuted)
+                    Image(systemName: "checkmark").foregroundStyle(palette.fgMuted)
                         .accessibilityLabel(Text("Completed"))
                 }
             }
@@ -1781,7 +1849,7 @@ private struct AgentToolGroup: View {
         .font(appearance.calloutFont())
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(MactermTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func tool(_ row: AgentBridge.Row) -> some View {
@@ -1801,9 +1869,9 @@ private struct AgentToolGroup: View {
                 case .running:
                     ProgressView().controlSize(.mini).accessibilityLabel(Text("Agent is working"))
                 case .failed:
-                    Text("Failed").foregroundStyle(MactermTheme.failure)
+                    Text("Failed").foregroundStyle(palette.failure)
                 default:
-                    Text("Completed").foregroundStyle(MactermTheme.fgMuted)
+                    Text("Completed").foregroundStyle(palette.fgMuted)
                 }
             }
         }
@@ -1825,6 +1893,7 @@ struct AgentComposer: NSViewRepresentable {
     let focus: AgentPaneFocus
     let isEditable: Bool
     let font: NSFont
+    let palette: AgentThemePalette
     let minHeight: CGFloat
     let maxHeight: CGFloat
     let submit: () -> Void
@@ -2002,9 +2071,12 @@ struct AgentComposer: NSViewRepresentable {
         input.drawsBackground = false
         input.font = font
         input.placeholder = placeholder
-        input.placeholderColor = MactermTheme.nsFgMuted
+        input.placeholderColor = palette.nsFgMuted
+        input.textColor = palette.nsFg
+        input.insertionPointColor = palette.nsFg
         input.textContainerInset = Self.inset
         input.textContainer?.lineFragmentPadding = 0
+        scroll.appearance = palette.nsAppearance
         scroll.hasVerticalScroller = false
         scroll.drawsBackground = false
         return scroll
@@ -2012,6 +2084,7 @@ struct AgentComposer: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.text = $text
+        scroll.appearance = palette.nsAppearance
         guard let input = scroll.documentView as? InputView else { return }
         input.isEditable = isEditable
         input.submit = submit
@@ -2019,7 +2092,7 @@ struct AgentComposer: NSViewRepresentable {
         input.onPaste = onPaste
         input.onCycleMode = onCycleMode
         input.placeholder = placeholder
-        input.placeholderColor = MactermTheme.nsFgMuted
+        input.placeholderColor = palette.nsFgMuted
         if input.font != font {
             input.font = font
             input.typingAttributes[.font] = font
@@ -2028,8 +2101,8 @@ struct AgentComposer: NSViewRepresentable {
             }
             if input.showsPlaceholder { input.needsDisplay = true }
         }
-        input.textColor = MactermTheme.nsFg
-        input.insertionPointColor = MactermTheme.nsFg
+        input.textColor = palette.nsFg
+        input.insertionPointColor = palette.nsFg
         if input.string != text, !input.hasMarkedText() { input.string = text }
     }
 

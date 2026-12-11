@@ -50,7 +50,8 @@ struct AgentAppearance: Equatable {
         codeFontFamily: "",
         fontSize: defaultFontSize,
         lineSpacing: defaultLineSpacing,
-        contentWidth: .standard
+        contentWidth: .standard,
+        theme: .terminal
     )
 
     var fontFamily: String
@@ -58,6 +59,12 @@ struct AgentAppearance: Equatable {
     var fontSize: Double
     var lineSpacing: Double
     var contentWidth: AgentContentWidth
+    var theme: AgentTheme = .terminal
+
+    @MainActor
+    var palette: AgentThemePalette {
+        theme.palette
+    }
 
     var bodySize: CGFloat { CGFloat(fontSize) }
     var emptyTitleSize: CGFloat { (bodySize * 1.38).rounded() }
@@ -185,6 +192,10 @@ final class AgentAppearanceSettings {
             "macterm.agent.ui.contentWidth",
             default: AgentContentWidth.standard
         )
+        static let theme = PreferenceStorageKey(
+            "macterm.agent.ui.theme",
+            default: AgentTheme.terminal
+        )
     }
 
     private let defaults: UserDefaults
@@ -223,6 +234,10 @@ final class AgentAppearanceSettings {
         didSet { Keys.contentWidth.write(contentWidth, to: defaults) }
     }
 
+    var theme: AgentTheme {
+        didSet { Keys.theme.write(theme, to: defaults) }
+    }
+
     init(defaults: UserDefaults = Preferences.defaults) {
         self.defaults = defaults
         fontFamily = Keys.fontFamily.read(defaults)
@@ -230,6 +245,7 @@ final class AgentAppearanceSettings {
         fontSize = Keys.fontSize.read(defaults)
         lineSpacing = Keys.lineSpacing.read(defaults)
         contentWidth = Keys.contentWidth.read(defaults)
+        theme = Keys.theme.read(defaults)
     }
 
     var appearance: AgentAppearance {
@@ -238,7 +254,8 @@ final class AgentAppearanceSettings {
             codeFontFamily: codeFontFamily,
             fontSize: fontSize,
             lineSpacing: lineSpacing,
-            contentWidth: contentWidth
+            contentWidth: contentWidth,
+            theme: theme
         )
     }
 
@@ -252,6 +269,7 @@ final class AgentAppearanceSettings {
         fontSize = Keys.fontSize.defaultValue
         lineSpacing = Keys.lineSpacing.defaultValue
         contentWidth = Keys.contentWidth.defaultValue
+        theme = Keys.theme.defaultValue
     }
 
     nonisolated static func clampFontSize(_ value: Double) -> Double {

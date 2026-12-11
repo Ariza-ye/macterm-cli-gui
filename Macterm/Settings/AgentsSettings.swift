@@ -65,6 +65,14 @@ struct AgentsSettings: View {
 
             Section {
                 Group {
+                    Picker("Theme", selection: themeBinding) {
+                        Text(AgentTheme.terminal.displayName).tag(AgentTheme.terminal)
+                        Divider()
+                        ForEach(AgentTheme.darkThemes) { theme in
+                            Text(verbatim: theme.displayName).tag(theme)
+                        }
+                    }
+
                     Picker("Font", selection: fontFamilyBinding) {
                         Text("System Default").tag("")
                         let families = fontCatalog.bodyFamilies(including: appearance.fontFamily)
@@ -306,6 +314,13 @@ struct AgentsSettings: View {
         )
     }
 
+    private var themeBinding: Binding<AgentTheme> {
+        Binding(
+            get: { appearanceSettings.theme },
+            set: { appearanceSettings.theme = $0 }
+        )
+    }
+
     private var fontFamilyBinding: Binding<String> {
         Binding(
             get: { appearanceSettings.fontFamily },
@@ -393,7 +408,25 @@ private struct AgentAppearancePreview: View {
     }
 
     var body: some View {
+        let palette = appearance.palette
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(verbatim: appearance.theme.displayName)
+                    .font(appearance.captionFont(weight: .medium))
+                    .foregroundStyle(palette.fgMuted)
+                Spacer(minLength: 8)
+                HStack(spacing: 5) {
+                    ForEach(Array(palette.swatchColors.enumerated()), id: \.offset) { _, color in
+                        Circle()
+                            .fill(color)
+                            .frame(width: 8, height: 8)
+                            .overlay {
+                                Circle().strokeBorder(palette.border, lineWidth: 0.5)
+                            }
+                    }
+                }
+                .accessibilityHidden(true)
+            }
             HStack {
                 Spacer(minLength: 32)
                 Text(String(
@@ -405,21 +438,22 @@ private struct AgentAppearancePreview: View {
                 .lineSpacing(appearance.lineSpacingPoints)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(MactermTheme.accentSoft, in: RoundedRectangle(cornerRadius: 8))
+                .background(palette.accentSoft, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(MactermTheme.border).allowsHitTesting(false)
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border).allowsHitTesting(false)
                 }
             }
             AgentMarkdownView(source: sampleMarkdown, appearance: appearance)
         }
         .padding(12)
-        .foregroundStyle(MactermTheme.fg)
-        .tint(MactermTheme.accent)
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)), in: RoundedRectangle(cornerRadius: 8))
+        .background(palette.bg, in: RoundedRectangle(cornerRadius: 8))
         .overlay {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(MactermTheme.border).allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border).allowsHitTesting(false)
         }
+        .environment(\.colorScheme, palette.colorScheme)
     }
 }
 

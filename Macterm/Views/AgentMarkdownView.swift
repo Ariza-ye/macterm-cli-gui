@@ -49,12 +49,18 @@ struct AgentMarkdownView: View {
 
     /// 将 Agent 的主题色和字体设置传给 Markdown 渲染器。
     private var renderConfig: MarkdownRenderConfig {
+        let palette = appearance.palette
         let bodyFonts = textFonts()
         let headingFonts = textFonts(size: appearance.headingSize, weight: .semibold)
         let subheadingFonts = textFonts(size: appearance.subheadingSize, weight: .semibold)
         let codeFont = appearance.codeNSFont()
+        let codeBlockTheme: CodeBlockConfig.Theme = if appearance.theme == .terminal {
+            .xcode
+        } else {
+            .custom(lightCSS: palette.highlightCSS, darkCSS: palette.highlightCSS)
+        }
         return MarkdownRenderConfig(
-            blockQuoteStyle: .init(textFonts: bodyFonts, textColor: MactermTheme.fgMuted),
+            blockQuoteStyle: .init(textFonts: bodyFonts, textColor: palette.fgMuted),
             headingStyle: .init(
                 h1Font: headingFonts,
                 h2Font: headingFonts,
@@ -62,31 +68,31 @@ struct AgentMarkdownView: View {
                 h4Font: subheadingFonts,
                 h5Font: subheadingFonts,
                 h6Font: subheadingFonts,
-                textColor: MactermTheme.fg
+                textColor: palette.fg
             ),
-            orderedListStyle: .init(textFonts: bodyFonts, textColor: MactermTheme.fgMuted),
-            paragraphStyle: .init(textFonts: bodyFonts, textColor: MactermTheme.fg),
+            orderedListStyle: .init(textFonts: bodyFonts, textColor: palette.fgMuted),
+            paragraphStyle: .init(textFonts: bodyFonts, textColor: palette.fg),
             tableStyle: .init(
                 textFonts: bodyFonts,
-                headerTextColor: MactermTheme.fg,
-                regularTextColor: MactermTheme.fg,
-                headerBackgroundColor: MactermTheme.surface,
-                borderColor: MactermTheme.border,
-                actionButtonColor: MactermTheme.accent
+                headerTextColor: palette.fg,
+                regularTextColor: palette.fg,
+                headerBackgroundColor: palette.surface,
+                borderColor: palette.border,
+                actionButtonColor: palette.accent
             ),
             inlineStyle: .init(
-                boldTextColor: MactermTheme.fg,
+                boldTextColor: palette.fg,
                 linkTextFont: bodyFonts.normal,
-                linkTextColor: MactermTheme.accent,
+                linkTextColor: palette.accent,
                 codeTextFont: appearance.codeNSFont(size: appearance.bodySize),
-                codeTextColor: MactermTheme.fg,
-                codeBackgroundColor: MactermTheme.surface,
-                codeUnderlineColor: MactermTheme.border
+                codeTextColor: palette.fg,
+                codeBackgroundColor: palette.surface,
+                codeUnderlineColor: palette.border
             ),
             codeBlockConfig: .init(
-                theme: .xcode,
-                backgroundColor: MactermTheme.surface,
-                foregroundColor: MactermTheme.fgMuted,
+                theme: codeBlockTheme,
+                backgroundColor: palette.surface,
+                foregroundColor: palette.fgMuted,
                 codeTextFonts: .init(
                     normal: codeFont,
                     italic: nil,
@@ -99,7 +105,7 @@ struct AgentMarkdownView: View {
             ),
             blockSpacing: 10,
             textSelectionConfig: .init(isEnabled: false),
-            thematicBreakColor: MactermTheme.border,
+            thematicBreakColor: palette.border,
             imageConfig: .disabled
         )
     }

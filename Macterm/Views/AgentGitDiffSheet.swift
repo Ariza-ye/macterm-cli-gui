@@ -311,20 +311,23 @@ struct AgentGitDiffSheet: View {
         ))
     }
 
+    private var palette: AgentThemePalette { appearance.palette }
+
     var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             if let feedback = state.feedback {
                 feedbackBanner(feedback)
-                Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+                Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             }
             contentBody
         }
-        .foregroundStyle(MactermTheme.fg)
-        .tint(MactermTheme.accent)
+        .foregroundStyle(palette.fg)
+        .tint(palette.accent)
         .frame(minWidth: 800, idealWidth: 960, minHeight: 540, idealHeight: 660)
-        .background(Color(nsColor: MactermTheme.nsConfiguredBg.withAlphaComponent(1)))
+        .background(palette.bg)
+        .environment(\.colorScheme, palette.colorScheme)
         .task {
             await state.refresh()
         }
@@ -339,7 +342,7 @@ struct AgentGitDiffSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.body.weight(.medium))
-                .foregroundStyle(MactermTheme.accent)
+                .foregroundStyle(palette.accent)
                 .accessibilityHidden(true)
 
             if let snapshot = state.snapshot {
@@ -350,14 +353,14 @@ struct AgentGitDiffSheet: View {
                     if let upstream = snapshot.upstream {
                         Text(verbatim: "→ \(upstream)")
                             .font(appearance.captionFont())
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     if !snapshot.files.isEmpty {
                         Text("(\(snapshot.files.count) changed)")
                             .font(appearance.captionFont())
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(palette.fgMuted)
                             .monospacedDigit()
                             .lineLimit(1)
                     }
@@ -417,7 +420,7 @@ struct AgentGitDiffSheet: View {
                     Text(verbatim: "\(behind)")
                         .font(appearance.captionFont(weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(MactermTheme.accent)
+                        .foregroundStyle(palette.accent)
                 }
             }
         }
@@ -445,7 +448,7 @@ struct AgentGitDiffSheet: View {
                     Text(verbatim: "\(ahead)")
                         .font(appearance.captionFont(weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(MactermTheme.accent)
+                        .foregroundStyle(palette.accent)
                 }
             }
         }
@@ -458,7 +461,7 @@ struct AgentGitDiffSheet: View {
     }
 
     private func feedbackBanner(_ feedback: AgentGitDiffState.Feedback) -> some View {
-        let tint = feedback.kind == .error ? MactermTheme.failure : MactermTheme.success
+        let tint = feedback.kind == .error ? palette.failure : palette.success
         let icon = feedback.kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
         return HStack(spacing: 8) {
             Image(systemName: icon)
@@ -467,7 +470,7 @@ struct AgentGitDiffSheet: View {
                 .accessibilityHidden(true)
             Text(verbatim: feedback.message)
                 .font(appearance.captionFont())
-                .foregroundStyle(MactermTheme.fg)
+                .foregroundStyle(palette.fg)
                 .lineLimit(3)
                 .textSelection(.enabled)
             Spacer(minLength: 4)
@@ -476,7 +479,7 @@ struct AgentGitDiffSheet: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
             .buttonStyle(.plain)
             .agentPointingHandCursor()
@@ -495,10 +498,10 @@ struct AgentGitDiffSheet: View {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.title2)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                 Text(verbatim: loadError)
                     .font(appearance.calloutFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
             }
@@ -508,7 +511,7 @@ struct AgentGitDiffSheet: View {
                 ProgressView()
                 Text("Loading Git changes…")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -526,15 +529,15 @@ struct AgentGitDiffSheet: View {
     private var sidebarColumn: some View {
         VStack(spacing: 0) {
             fileListHeader
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             if state.files.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "checkmark.circle")
                         .font(.title2)
-                        .foregroundStyle(MactermTheme.success)
+                        .foregroundStyle(palette.success)
                     Text("Working tree clean")
                         .font(appearance.calloutFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -546,11 +549,12 @@ struct AgentGitDiffSheet: View {
                     }
                     .padding(6)
                 }
+                .compactOverlayScroller()
             }
-            Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
             commitSection
         }
-        .background(MactermTheme.surface.opacity(0.45))
+        .background(palette.surface.opacity(0.45))
     }
 
     private var fileListHeader: some View {
@@ -560,7 +564,7 @@ struct AgentGitDiffSheet: View {
             } label: {
                 Image(systemName: selectAllIcon)
                     .font(.body)
-                    .foregroundStyle(state.checkedCount > 0 ? MactermTheme.accent : MactermTheme.fgMuted)
+                    .foregroundStyle(state.checkedCount > 0 ? palette.accent : palette.fgMuted)
             }
             .buttonStyle(.plain)
             .disabled(state.files.isEmpty || state.isBusy)
@@ -570,7 +574,7 @@ struct AgentGitDiffSheet: View {
 
             Text("Changed Files")
                 .font(appearance.captionFont(weight: .semibold))
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
 
             Spacer(minLength: 4)
 
@@ -578,7 +582,7 @@ struct AgentGitDiffSheet: View {
                 Text(verbatim: "\(state.checkedCount)/\(state.files.count)")
                     .font(appearance.captionFont())
                     .monospacedDigit()
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
         }
         .padding(.horizontal, 12)
@@ -600,7 +604,7 @@ struct AgentGitDiffSheet: View {
             } label: {
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.body)
-                    .foregroundStyle(isChecked ? MactermTheme.accent : MactermTheme.fgMuted)
+                    .foregroundStyle(isChecked ? palette.accent : palette.fgMuted)
             }
             .buttonStyle(.plain)
             .disabled(state.isBusy)
@@ -615,19 +619,19 @@ struct AgentGitDiffSheet: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: file.fileName)
                             .font(appearance.calloutFont(weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(MactermTheme.fg)
+                            .foregroundStyle(palette.fg)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if let original = file.originalPath {
                             Text(verbatim: "\(original) → \(file.path)")
                                 .font(appearance.captionFont())
-                                .foregroundStyle(MactermTheme.fgMuted)
+                                .foregroundStyle(palette.fgMuted)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         } else if let dir = file.directoryPath {
                             Text(verbatim: dir)
                                 .font(appearance.captionFont())
-                                .foregroundStyle(MactermTheme.fgMuted)
+                                .foregroundStyle(palette.fgMuted)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -643,7 +647,7 @@ struct AgentGitDiffSheet: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
-            isSelected ? MactermTheme.accentSoft : Color.clear,
+            isSelected ? palette.accentSoft : Color.clear,
             in: RoundedRectangle(cornerRadius: 6)
         )
         .help(Text(verbatim: file.path))
@@ -663,16 +667,16 @@ struct AgentGitDiffSheet: View {
         if file.isBinary {
             Text(verbatim: "BIN")
                 .font(appearance.codeFont(size: appearance.captionCodeSize))
-                .foregroundStyle(MactermTheme.fgMuted)
+                .foregroundStyle(palette.fgMuted)
         } else if file.additions > 0 || file.deletions > 0 {
             HStack(spacing: 4) {
                 if file.additions > 0 {
                     Text(verbatim: "+\(file.additions)")
-                        .foregroundStyle(MactermTheme.success)
+                        .foregroundStyle(palette.success)
                 }
                 if file.deletions > 0 {
                     Text(verbatim: "-\(file.deletions)")
-                        .foregroundStyle(MactermTheme.failure)
+                        .foregroundStyle(palette.failure)
                 }
             }
             .font(appearance.codeFont(size: appearance.captionCodeSize))
@@ -685,7 +689,7 @@ struct AgentGitDiffSheet: View {
             HStack(spacing: 6) {
                 Text("Commit Message")
                     .font(appearance.captionFont(weight: .semibold))
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                 Spacer(minLength: 4)
                 Button {
                     state.generateCommitMessage()
@@ -716,16 +720,16 @@ struct AgentGitDiffSheet: View {
                 if state.commitMessage.isEmpty {
                     Text("Write a commit message…")
                         .font(appearance.calloutFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .allowsHitTesting(false)
                 }
             }
-            .background(MactermTheme.bg, in: RoundedRectangle(cornerRadius: 8))
+            .background(palette.bg, in: RoundedRectangle(cornerRadius: 8))
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(MactermTheme.border)
+                    .strokeBorder(palette.border)
                     .allowsHitTesting(false)
             }
 
@@ -761,22 +765,22 @@ struct AgentGitDiffSheet: View {
         VStack(spacing: 0) {
             if let file = state.selectedFile {
                 diffFileHeader(file)
-                Rectangle().fill(MactermTheme.border).frame(height: 1).accessibilityHidden(true)
+                Rectangle().fill(palette.border).frame(height: 1).accessibilityHidden(true)
                 diffContentView(for: file)
             } else if state.files.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(.largeTitle)
-                        .foregroundStyle(MactermTheme.fgDim)
+                        .foregroundStyle(palette.fgDim)
                     Text("No modified files to display")
                         .font(appearance.calloutFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("Select a file to inspect its diff")
                     .font(appearance.calloutFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -797,13 +801,13 @@ struct AgentGitDiffSheet: View {
             if diff?.isBinary == true || file.isBinary {
                 Text("Binary file")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             } else {
                 HStack(spacing: 6) {
                     Text(verbatim: "+\(additions)")
-                        .foregroundStyle(MactermTheme.success)
+                        .foregroundStyle(palette.success)
                     Text(verbatim: "-\(deletions)")
-                        .foregroundStyle(MactermTheme.failure)
+                        .foregroundStyle(palette.failure)
                 }
                 .font(appearance.codeFont(size: appearance.captionCodeSize, weight: .medium))
                 .monospacedDigit()
@@ -811,7 +815,7 @@ struct AgentGitDiffSheet: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(MactermTheme.surface.opacity(0.35))
+        .background(palette.surface.opacity(0.35))
     }
 
     @ViewBuilder
@@ -821,7 +825,7 @@ struct AgentGitDiffSheet: View {
                 ProgressView()
                 Text("Loading diff…")
                     .font(appearance.captionFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let diff = state.selectedDiff {
@@ -829,16 +833,16 @@ struct AgentGitDiffSheet: View {
                 VStack(spacing: 8) {
                     Image(systemName: "doc.fill")
                         .font(.title2)
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                     Text("Binary file — diff preview is not available.")
                         .font(appearance.calloutFont())
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(palette.fgMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if diff.lines.isEmpty {
                 Text("No textual diff for this file.")
                     .font(appearance.calloutFont())
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(palette.fgMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView([.vertical, .horizontal]) {
@@ -849,7 +853,7 @@ struct AgentGitDiffSheet: View {
                         if diff.isTruncated {
                             Text("Diff output was truncated to keep the preview responsive.")
                                 .font(appearance.captionFont())
-                                .foregroundStyle(MactermTheme.fgMuted)
+                                .foregroundStyle(palette.fgMuted)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                         }
@@ -857,6 +861,7 @@ struct AgentGitDiffSheet: View {
                     .frame(minWidth: 460, alignment: .leading)
                     .padding(.vertical, 6)
                 }
+                .compactOverlayScroller()
                 .textSelection(.enabled)
             }
         } else {
@@ -869,11 +874,11 @@ struct AgentGitDiffSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(verbatim: line.oldLineNumber.map(String.init) ?? "")
                 .frame(width: 42, alignment: .trailing)
-                .foregroundStyle(MactermTheme.fgDim)
+                .foregroundStyle(palette.fgDim)
                 .padding(.trailing, 6)
             Text(verbatim: line.newLineNumber.map(String.init) ?? "")
                 .frame(width: 42, alignment: .trailing)
-                .foregroundStyle(MactermTheme.fgDim)
+                .foregroundStyle(palette.fgDim)
                 .padding(.trailing, 10)
             Text(verbatim: line.text.isEmpty ? " " : line.text)
                 .foregroundStyle(diffLineForeground(line.kind))
@@ -892,36 +897,36 @@ struct AgentGitDiffSheet: View {
         switch kind {
         case .added,
              .untracked:
-            MactermTheme.success
+            palette.success
         case .modified:
-            MactermTheme.warning
+            palette.warning
         case .deleted,
              .conflicted:
-            MactermTheme.failure
+            palette.failure
         case .renamed,
              .copied:
-            MactermTheme.accent
+            palette.accent
         }
     }
 
     private func diffLineForeground(_ kind: AgentGitDiffLine.Kind) -> Color {
         switch kind {
-        case .addition: MactermTheme.success
-        case .deletion: MactermTheme.failure
-        case .hunk: MactermTheme.accent
+        case .addition: palette.success
+        case .deletion: palette.failure
+        case .hunk: palette.accent
         case .header,
-             .note: MactermTheme.fgMuted
-        case .context: MactermTheme.fg
+             .note: palette.fgMuted
+        case .context: palette.fg
         }
     }
 
     private func diffLineBackground(_ kind: AgentGitDiffLine.Kind) -> Color {
         switch kind {
-        case .addition: MactermTheme.success.opacity(0.12)
-        case .deletion: MactermTheme.failure.opacity(0.12)
-        case .hunk: MactermTheme.accent.opacity(0.10)
+        case .addition: palette.success.opacity(0.12)
+        case .deletion: palette.failure.opacity(0.12)
+        case .hunk: palette.accent.opacity(0.10)
         case .header,
-             .note: MactermTheme.surface.opacity(0.5)
+             .note: palette.surface.opacity(0.5)
         case .context: Color.clear
         }
     }
