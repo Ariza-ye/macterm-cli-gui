@@ -4,7 +4,7 @@
 # machine, as the app sends them: `sh -c '<script>' macterm <args>` as the
 # ssh command, joined into one line. Two builds of the server, with the build keys aaaa1111 and
 # bbbb2222, stand for two app versions. The app's half (the consent, the
-# replace) is in MactermTests/Server/RemoteServersTests.swift. The last test
+# replace) is in MactermTests/Remote/RemoteServersTests.swift. The last test
 # runs remote panes as the app does (0057, RemoteHosts): each pane is an ssh
 # channel over one master.
 
@@ -244,15 +244,15 @@ assert c.control[0]["build"] == "1.0.1+thdxg.aaaa1111", c.control[0]
 PY
 }
 
-# A remote pane's command (RemoteSpawn.sessionCommand) for the session $1:
+# A remote pane's command for the session $1:
 # the host server's own client of the session. "create" makes a missing
 # session in the home folder; an attach never makes one.
 pane_command() {
   local s="ZMX_FOREGROUND_EVENTS=1; export ZMX_FOREGROUND_EVENTS; b=\"\$HOME/.local/share/macterm/bin/macterm-$A\"; [ -x \"\$b\" ] || exit 255; "
   if [[ "${2:-}" == create ]]; then
-    s+="cd; \"\$b\" connect \"$1\" --; "
+    s+="cd; \"\$b\" _internal connect \"$1\" --; "
   else
-    s+="\"\$b\" connect \"$1\"; "
+    s+="\"\$b\" _internal connect \"$1\"; "
   fi
   s+="s=\$?; [ \"\$s\" -ne 255 ] || s=254; exit \"\$s\""
   printf "sh -c '%s'" "$s"

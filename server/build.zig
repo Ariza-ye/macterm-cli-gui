@@ -12,10 +12,15 @@ pub fn build(b: *std.Build) void {
     // The build key (`scripts/build-server.sh`). A build with no key (a
     // development build) says so in `hello` with no `build_key`.
     const key = b.option([]const u8, "key", "Build key");
+    // The session key: the hash of only the sources of the session process
+    // (`scripts/build-server.sh session-key`). The session's `hello` carries
+    // it, and the app marks a session as older by it.
+    const session_key = b.option([]const u8, "session-key", "Session key");
 
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
     options.addOption(?[]const u8, "key", key);
+    options.addOption(?[]const u8, "session_key", session_key);
     const ghostty_ver = build_zig_zon.dependencies.ghostty.hash;
     options.addOption([]const u8, "ghostty_version", ghostty_ver);
 
@@ -40,6 +45,18 @@ pub fn build(b: *std.Build) void {
         },
     });
     exe_mod.addOptions("build_options", options);
+
+    // The file formats that `macterm mcp` serves as resources: the schemas
+    // that the website publishes, from assets/ (one source).
+    const formats = b.addWriteFiles();
+    _ = formats.addCopyFile(b.path("../assets/palette.schema.json"), "palette.schema.json");
+    _ = formats.addCopyFile(b.path("../assets/project.schema.json"), "project.schema.json");
+    const formats_mod = b.createModule(.{ .root_source_file = formats.add("formats.zig",
+        \\pub const palette = @embedFile("palette.schema.json");
+        \\pub const layout = @embedFile("project.schema.json");
+        \\
+    ) });
+    exe_mod.addImport("formats", formats_mod);
 
     const dep = b.lazyDependency("ghostty", .{
         .target = target,
@@ -90,6 +107,7 @@ pub fn build(b: *std.Build) void {
             },
         });
         test_module.addOptions("build_options", options);
+        test_module.addImport("formats", formats_mod);
         const test_dep = b.dependency("ghostty", .{
             .target = target,
             .optimize = optimize,

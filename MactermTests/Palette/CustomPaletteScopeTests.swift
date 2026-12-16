@@ -24,16 +24,21 @@ struct CustomPaletteScopeTests {
             try text.write(to: palettes.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let state = AppState(
-            workspaceStore: WorkspaceStore(fileURL: base.appendingPathComponent("workspaces.json")),
+            modelConnection: TestModel.connection(),
+            v1TabsStore: V1TabsStore(fileURL: base.appendingPathComponent("workspaces_v3.json")),
+            guiStateStore: GUIStateStore(fileURL: base.appendingPathComponent("gui-state.json")),
             projectFiles: ProjectFileStore(
                 directoryURL: base.appendingPathComponent("projects", isDirectory: true),
                 configDirectoryURL: config
             ),
-            paletteHotkeys: hotkeys
+            paletteHotkeys: hotkeys,
+            quickTerminal: QuickTerminalSplitState(),
+            legacyPanelVisible: { false }
         )
-        let store = ProjectStore(fileURL: base.appendingPathComponent("projects.json"))
-        let project = Project(name: "api", path: "/tmp", sortOrder: 0)
-        store.add(project)
+        let store = TestModel.projectStore(state)
+        store.onAdd = { [weak state] in state?.projectAdded($0) }
+        let project = try #require(store.add(Project(name: "api", path: "/tmp", sortOrder: 0)))
+        state.projectAdded(project)
         state.selectProject(project)
         return (PaletteContext(appState: state, projectStore: store), state.customPalettes, palettes)
     }
@@ -240,6 +245,164 @@ struct CustomPaletteScopeTests {
     }
 
     @Test
+    func a_listing_row_shows_its_detail_and_state() async throws {
+        let yaml = "name: Pods\nnodes: { root: { list: pods, title: .n, detail: .age, state: .s, action: { copy: . } } }\n"
+        let (context, _, _) = try makeContext(files: ["pods.yaml": yaml])
+        let recorder = Recorder()
+        recorder.outputs["pods"] = CustomPaletteCommandResult(
+            stdout: #"[{"n": "api", "age": "2h", "s": "ok"}, {"n": "web", "s": "unknown"}]"#, stderr: "", status: 0
+        )
+        let pill = PalettePill(title: "Pods", icon: "shippingbox")
+        let scope = CustomPaletteScope(
+            target: CustomPaletteTarget(paletteID: "t/pods", node: "root", exports: [:], pill: pill),
+            runner: recorder.runner
+        )
+        scope.activate(context: context) {}
+        await settle()
+        let rows = scope.sections(for: PaletteQuery(raw: ""), context: context).flatMap(\.items)
+        #expect(rows.map(\.detail) == ["2h", nil])
+        #expect(rows.map(\.state) == [.ok, nil])
+        let searched = scope.sections(for: PaletteQuery(raw: "api"), context: context).flatMap(\.items)
+        #expect(searched.first?.detail == "2h" && searched.first?.state == .ok, "a scored copy keeps them")
+    }
+
+    /// A pull request row picks its image by its data: the listing's
+    /// `icon:` is a path into each row, and the row holds the file's path.
+    @Test
+    func a_node_an_item_and_each_listing_row_can_show_an_icon_file_of_the_extension() async throws {
+        let yaml = """
+        name: Pulls
+        nodes:
+          root:
+            icon: icons/repo.png
+            items:
+              - { title: Repo, action: { copy: x } }
+              - { title: Gone, icon: icons/gone.png, action: { copy: x } }
+              - { title: Pulls, enter: pulls }
+              - { title: Gone Pulls, icon: icons/gone.png, enter: pulls }
+              - { title: Linked, icon: icons/linked.png, action: { copy: x } }
+          pulls:
+            icon: .icon
+            list: pulls
+            title: .t
+            action: { copy: . }
+        """
+        let (context, store, dir) = try makeContext(files: ["pulls.yaml": yaml])
+        let icons = dir.deletingLastPathComponent().appendingPathComponent("icons", isDirectory: true)
+        try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
+        let repo = PaletteRegistryTests.png(side: MactermExtension.iconPixelSize)
+        // Two images with different bytes, so that the test sees which one a row has.
+        let open = PaletteRegistryTests.png(side: MactermExtension.iconPixelSize) + Data([0])
+        let merged = PaletteRegistryTests.png(side: MactermExtension.iconPixelSize) + Data([1])
+        try repo.write(to: icons.appendingPathComponent("repo.png"))
+        try open.write(to: icons.appendingPathComponent("open.png"))
+        try merged.write(to: icons.appendingPathComponent("merged.png"))
+        try PaletteRegistryTests.png(side: 64).write(to: icons.appendingPathComponent("small.png"))
+        store.reload()
+
+        let entry = try #require(store.entry(id: "t/pulls"))
+        #expect(entry.palette != nil, "a missing icon file never stops the palette")
+        #expect(entry.iconProblems == [
+            "root item 2 (Gone): icon: no file icons/gone.png",
+            "root item 4 (Gone Pulls): icon: no file icons/gone.png",
+            "root item 5 (Linked): icon: no file icons/linked.png",
+        ])
+        #expect(store.installedExtension(id: "t")?.problem == "palettes/pulls.yaml: root item 2 (Gone): icon: no file icons/gone.png")
+
+        // A new icon file is seen on the next open, as an edit to a palette
+        // is. A dotfiles manager keeps it as a link.
+        let target = dir.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("linked.png")
+        let linked = PaletteRegistryTests.png(side: MactermExtension.iconPixelSize) + Data([2])
+        try linked.write(to: target)
+        try FileManager.default.createSymbolicLink(at: icons.appendingPathComponent("linked.png"), withDestinationURL: target)
+        store.reloadIfChanged()
+        #expect(try #require(store.entry(id: "t/pulls")).iconProblems.count == 2)
+
+        let root = try #require(store.rootTarget(id: "t/pulls"))
+        let menu = CustomPaletteScope(target: root, runner: Recorder().runner)
+        menu.activate(context: context) {}
+        let items = menu.sections(for: PaletteQuery(raw: ""), context: context).flatMap(\.items)
+        #expect(
+            items.map(\.icon) == [.image(repo), nil, .image(repo), nil, .image(linked)],
+            "an item without its own icon takes the node's, and a missing file draws no icon, not the pill's"
+        )
+        guard case let .custom(next)? = items[3].opensScope else { Issue.record("Gone Pulls does not enter a node")
+            return
+        }
+        #expect(next.pill.icon == nil, "the pill of a missing file has no icon too")
+        guard case let .custom(pullsTarget)? = items[2].opensScope else { Issue.record("Pulls does not enter a node")
+            return
+        }
+        #expect(pullsTarget.pill.icon == .image(repo), "a listing's path into each row is no icon of its pill")
+
+        let recorder = Recorder()
+        recorder.outputs["pulls"] = CustomPaletteCommandResult(
+            stdout: #"""
+            [{"t": "1", "icon": "icons/open.png"}, {"t": "2", "icon": "icons/merged.png"},
+             {"t": "3", "icon": "icons/small.png"}, {"t": "4", "icon": "checkmark.circle"}]
+            """#,
+            stderr: "",
+            status: 0
+        )
+        let pulls = CustomPaletteScope(
+            target: CustomPaletteTarget(paletteID: "t/pulls", node: "pulls", exports: [:], pill: root.pill),
+            runner: recorder.runner
+        )
+        pulls.activate(context: context) {}
+        await settle()
+        let rows = pulls.sections(for: PaletteQuery(raw: ""), context: context).flatMap(\.items)
+        #expect(rows.map(\.icon) == [.image(open), .image(merged), nil, .symbol("checkmark.circle")])
+    }
+
+    @Test
+    func the_pill_of_an_entered_row_shows_the_rows_icon_before_the_icon_of_the_node() async throws {
+        // The GitHub shape: each pull request row draws the icon of its state,
+        // and the node that it enters has `safari` for its Open in Browser row.
+        let yaml = """
+        name: Pulls
+        description: x
+        root: pulls
+        nodes:
+          pulls:
+            icon: .icon
+            list: pulls
+            title: .t
+            enter: pull
+          pull:
+            list: printf x
+            title: Open in Browser
+            icon: safari
+            action: { open: . }
+        """
+        let (context, _, _) = try makeContext(files: ["pulls.yaml": yaml])
+        let recorder = Recorder()
+        recorder.outputs["pulls"] = CustomPaletteCommandResult(
+            stdout: ##"""
+            [{"t": "#1 Fix", "icon": "arrow.triangle.merge"}, {"t": "#2 Add"},
+             {"t": "#3 Gone", "icon": "icons/gone.png"}]
+            """##,
+            stderr: "",
+            status: 0
+        )
+        let scope = CustomPaletteScope(
+            target: CustomPaletteTarget(paletteID: "t/pulls", node: "pulls", exports: [:], pill: PalettePill(title: "Pulls", icon: "x")),
+            runner: recorder.runner
+        )
+        scope.activate(context: context) {}
+        await settle()
+        let rows = scope.sections(for: PaletteQuery(raw: ""), context: context).flatMap(\.items)
+        let pills = rows.compactMap { item -> PalettePill? in
+            guard case let .custom(next)? = item.opensScope else { return nil }
+            return next.pill
+        }
+        #expect(pills == [
+            PalettePill(title: "#1 Fix", icon: "arrow.triangle.merge"),
+            PalettePill(title: "#2 Add", icon: "safari"),
+            PalettePill(title: "#3 Gone", icon: nil),
+        ], "the row's icon, else the node's; a missing icon file gives no icon, not the node's")
+    }
+
+    @Test
     func entering_from_a_listing_row_carries_its_exports_down() async throws {
         let (context, _, _) = try makeContext(files: ["kubernetes.yaml": CustomPaletteFileTests.kubernetes])
         let recorder = Recorder()
@@ -392,22 +555,28 @@ struct CustomPaletteScopeTests {
         #expect(launch.environment[CustomPaletteScript.commandVariable] == "kubectl logs -f \"$POD\"")
         #expect(pane.env?["POD"] == "api-1")
         #expect(pane.env?[CustomPaletteEnvironment.projectDirectoryKey] == "/tmp")
+    }
 
+    /// An extension's rows and exports are of this Mac, so a `run:` in a
+    /// remote project opens no pane on the host.
+    @Test(arguments: [CustomPaletteRunTarget.tab, .split])
+    func a_run_action_in_a_remote_project_refuses_with_a_toast(place: CustomPaletteRunTarget) throws {
+        let (context, _, _) = try makeContext(files: [:])
+        let state = context.appState
         let remote = Project(name: "box", path: "me@box:/srv", sortOrder: 1)
         context.projectStore.add(remote)
         state.selectProject(remote)
+        let panes = state.liveTabs[remote.id]?.tabs.flatMap { $0.splitRoot.allPanes() }.count
+        #expect(state.activeToast == nil)
         CustomPaletteActions.perform(
-            .run(command: "htop", in: .tab),
+            .run(command: "ssh \"$TARGET\"", in: place),
             operand: nil,
-            exports: [:],
+            exports: ["TARGET": "laptop", MactermExtension.directoryVariable: "/Users/me/ext"],
             appState: state,
             projects: context.projectStore.projects
         )
-        let remotePane = try #require(state.focusedPane(for: remote.id))
-        #expect(remotePane.start == .wrapped("htop"))
-        let remoteLaunch = PaneStartCommand.launch(remotePane.start, remote: true, cli: "/App/bin/macterm", shell: "/bin/zsh")
-        #expect(remoteLaunch.input == "htop\n", "ssh carries no environment, so a remote pane still types it")
-        #expect(remoteLaunch.environment.isEmpty)
+        #expect(state.liveTabs[remote.id]?.tabs.flatMap { $0.splitRoot.allPanes() }.count == panes)
+        #expect(state.activeToast?.title == "A remote project cannot run an extension's command")
     }
 
     /// A pinned tab belongs to no project: the command splits beside it,
@@ -418,8 +587,9 @@ struct CustomPaletteScopeTests {
         let (context, _, _) = try makeContext(files: [:])
         let state = context.appState
         state.selectPinnedProject()
-        _ = try #require(state.createTab(projectID: PinnedTabs.workspaceID, projectPath: PinnedTabs.fallbackRoot))
-        let before = state.workspaces[PinnedTabs.workspaceID]?.tabs.count
+        let pinnedID = try #require(state.pinnedProjectID)
+        _ = try #require(state.createTab(projectID: pinnedID, projectPath: PinnedTabs.fallbackRoot))
+        let before = state.liveTabs[pinnedID]?.tabs.count
         CustomPaletteActions.perform(
             .run(command: "htop", in: .tab),
             operand: nil,
@@ -427,12 +597,32 @@ struct CustomPaletteScopeTests {
             appState: state,
             projects: context.projectStore.projects
         )
-        #expect(state.workspaces[PinnedTabs.workspaceID]?.tabs.count == before, "no new pinned tab")
-        let panes = try #require(state.workspaces[PinnedTabs.workspaceID]?.activeTab?.splitRoot.allPanes())
+        #expect(state.liveTabs[pinnedID]?.tabs.count == before, "no new pinned tab")
+        let panes = try #require(state.liveTabs[pinnedID]?.activeTab?.splitRoot.allPanes())
         #expect(panes.count == 2)
-        let pane = try #require(state.focusedPane(for: PinnedTabs.workspaceID))
+        let pane = try #require(state.focusedPane(for: pinnedID))
         #expect(pane.start == .wrapped("htop"))
         #expect(pane.env?["HOST"] == "a")
+    }
+
+    /// A split beside a remote pinned pane is on the host, so it refuses.
+    @Test
+    func a_run_action_beside_a_remote_pinned_pane_refuses_with_a_toast() throws {
+        let (context, _, _) = try makeContext(files: [:])
+        let state = context.appState
+        state.selectPinnedProject()
+        let pinnedID = try #require(state.pinnedProjectID)
+        _ = try #require(state.createTab(projectID: pinnedID, projectPath: "me@box:/srv"))
+        #expect(state.focusedPane(for: pinnedID)?.isRemote == true)
+        CustomPaletteActions.perform(
+            .run(command: "htop", in: .tab),
+            operand: nil,
+            exports: [:],
+            appState: state,
+            projects: context.projectStore.projects
+        )
+        #expect(state.liveTabs[pinnedID]?.activeTab?.splitRoot.allPanes().count == 1)
+        #expect(state.activeToast?.title == "A remote project cannot run an extension's command")
     }
 
     /// A `cwd:` opens a terminal in its directory: relative to the project,
@@ -457,23 +647,23 @@ struct CustomPaletteScopeTests {
         #expect(shell.start == nil, "no run: is a plain shell")
 
         perform(.run(command: "make", in: .split, cwd: "/tmp/\(name)/"), "/tmp/\(name)/")
-        let tab = try #require(state.workspaces[project.id]?.activeTab)
+        let tab = try #require(state.liveTabs[project.id]?.activeTab)
         #expect(tab.splitRoot.allPanes().count == 2, "in: split splits")
         let split = try #require(state.focusedPane(for: project.id))
         #expect(split.id != shell.id)
         #expect(split.start == .wrapped("make"))
 
-        let tabs = state.workspaces[project.id]?.tabs.count
+        let tabs = state.liveTabs[project.id]?.tabs.count
         perform(.run(command: nil, in: .tab, cwd: ".path"), "\(name)/missing")
-        #expect(state.workspaces[project.id]?.tabs.count == tabs)
+        #expect(state.liveTabs[project.id]?.tabs.count == tabs)
         #expect(state.activeToast?.title == "No directory at /tmp/\(name)/missing")
 
         let remote = Project(name: "box", path: "me@box:/srv", sortOrder: 1)
         context.projectStore.add(remote)
         state.selectProject(remote)
-        let remoteTabs = state.workspaces[remote.id]?.tabs.count
+        let remoteTabs = state.liveTabs[remote.id]?.tabs.count
         perform(.run(command: nil, in: .tab, cwd: "/tmp"), "/tmp")
-        #expect(state.workspaces[remote.id]?.tabs.count == remoteTabs)
+        #expect(state.liveTabs[remote.id]?.tabs.count == remoteTabs)
         #expect(state.activeToast?.title == "A remote project cannot open a directory on this Mac")
     }
 
@@ -641,6 +831,15 @@ struct CustomPaletteScopeTests {
     }
 
     @Test
+    func a_palette_icon_that_is_not_an_sf_symbol_is_the_problem_of_its_extension() throws {
+        let (_, store, _) = try makeContext(files: [
+            "own.yaml": "name: Own\nnodes: { root: { items: [{ title: One, icon: pluss, action: { copy: x } }] } }",
+        ])
+        #expect(store.palette(id: "t/own") != nil, "an icon does not stop the palette")
+        #expect(store.extensions.first?.problem == "palettes/own.yaml: root item 1 (One): icon: pluss is not an SF Symbol on this Mac")
+    }
+
+    @Test
     func the_root_lists_extensions_under_palettes_and_broken_files_muted() throws {
         let (context, store, _) = try makeContext(files: [
             "kubernetes.yaml": CustomPaletteFileTests.kubernetes,
@@ -661,5 +860,277 @@ struct CustomPaletteScopeTests {
         #expect(broken.warning == "root: needs enter: or action:")
         #expect(try broken.opensScope == .custom(#require(store.rootTarget(id: "t/broken"))))
         #expect(kubernetes.warning == nil)
+    }
+
+    // MARK: - query: true (issue 0901)
+
+    /// A runner for the runs of a `query: true` listing: it answers each
+    /// text (`MACTERM_QUERY`) from `answers`, and holds a text in `held`
+    /// until the test lets it go, whether or not its task was cancelled.
+    private final class QueryRunner: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _texts: [String?] = []
+        private var _held: Set<String> = []
+        let answers: [String: CustomPaletteCommandResult]
+
+        init(answers: [String: CustomPaletteCommandResult], held: Set<String> = []) {
+            self.answers = answers
+            _held = held
+        }
+
+        /// The text of each run, in order; nil for a run with no variable.
+        var texts: [String?] { lock.withLock { _texts } }
+        func release(_ text: String) {
+            _ = lock.withLock { _held.remove(text) }
+        }
+
+        var runner: CustomPaletteCommandRunner {
+            { [self] _, environment, _ in
+                let text = environment[CustomPaletteEnvironment.queryKey]
+                lock.withLock { _texts.append(text) }
+                // Held past a cancel, as a command that ends late: a sleep
+                // that a cancel does not cut short.
+                while lock.withLock({ _held.contains(text ?? "") }) {
+                    await withCheckedContinuation { done in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { done.resume() }
+                    }
+                }
+                return answers[text ?? ""] ?? CustomPaletteCommandResult(stdout: "", stderr: "no answer", status: 1)
+            }
+        }
+    }
+
+    private static func rows(_ titles: String...) -> CustomPaletteCommandResult {
+        CustomPaletteCommandResult(stdout: titles.joined(separator: "\n"), stderr: "", status: 0)
+    }
+
+    /// Polls `condition` until it holds, for at most 5 s.
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0 ..< 500 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func titles(_ scope: CustomPaletteScope, _ query: String, _ context: PaletteContext) -> [String] {
+        scope.sections(for: PaletteQuery(raw: query), context: context).flatMap(\.items).map(\.title)
+    }
+
+    private func queryScope(
+        _ runner: QueryRunner, query: Bool = true
+    ) throws -> (CustomPaletteScope, PaletteContext) {
+        let yaml = "name: Things\nnodes: { root: { list: things, query: \(query), action: { copy: . } } }\n"
+        let (context, _, _) = try makeContext(files: ["things.yaml": yaml])
+        let scope = CustomPaletteScope(
+            target: CustomPaletteTarget(paletteID: "t/things", node: "root", exports: [:], pill: PalettePill(title: "Things", icon: nil)),
+            runner: runner.runner
+        )
+        scope.activate(context: context) {}
+        return (scope, context)
+    }
+
+    /// The GitHub extension's issue list, from the file in the repository:
+    /// a typed number, with or without `#`, a part of a number and words of
+    /// a title find a loaded row at once, before any run for the text
+    /// (Ethan, issue 0897).
+    @Test(arguments: ["1122", "#1122", "112", "pill", "round pill", "#1122 pill", "ethan"])
+    func the_github_issue_list_finds_a_loaded_issue_by_number_or_title(query: String) async throws {
+        let runner = QueryRunner(answers: ["": Self.githubRows])
+        let (scope, context) = try githubIssues(runner)
+        await waitUntil { scope.loading == nil }
+        #expect(scope.failure == nil, "\(String(describing: scope.failure))")
+        #expect(titles(scope, "", context).count == 3)
+        let found = titles(scope, query, context)
+        #expect(found.first == "#1122 Make a collapsed pill round", "\(query): \(found)")
+    }
+
+    /// An issue that the first run did not list is found by the run for the
+    /// typed text, which GitHub's search answers (issue 0901). Meanwhile the
+    /// screen says that it searches, not that nothing matches.
+    @Test
+    func the_github_issue_list_finds_an_older_issue_through_a_run_for_the_text() async throws {
+        let older = Self.rows(##"{"number": 419, "url": "u4", "title": "#419 Processes launched from Macterm", "detail": "dc · Closed"}"##)
+        let runner = QueryRunner(answers: ["": Self.githubRows, "#419": older])
+        let (scope, context) = try githubIssues(runner)
+        await waitUntil { scope.loading == nil }
+        #expect(runner.texts == [""], "the first run has an empty MACTERM_QUERY")
+        #expect(titles(scope, "#419", context).isEmpty)
+        #expect(scope.loading != nil && scope.failure == nil, "no row and a run on its way: Searching, not No Matches")
+        await waitUntil { !titles(scope, "#419", context).isEmpty }
+        #expect(titles(scope, "#419", context) == ["#419 Processes launched from Macterm"])
+        #expect(runner.texts == ["", "#419"])
+        #expect(scope.loading == nil)
+    }
+
+    /// GitHub's search does not read an author as text, so its run finds
+    /// other items. The loaded issue of that author stays first.
+    @Test
+    func a_loaded_issue_stays_when_the_run_for_the_text_finds_others() async throws {
+        let other = Self.rows(##"{"number": 12, "url": "u5", "title": "#12 Mentions someone", "detail": "x · Closed"}"##)
+        let runner = QueryRunner(answers: ["": Self.githubRows, "ethan": other])
+        let (scope, context) = try githubIssues(runner)
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "ethan", context)
+        await waitUntil { titles(scope, "ethan", context).count == 2 }
+        #expect(titles(scope, "ethan", context) == ["#1122 Make a collapsed pill round", "#12 Mentions someone"])
+    }
+
+    /// The issues list of the GitHub extension, from the file in the
+    /// repository, with the rows of `runner`. The `when:` check runs outside
+    /// the scope's runner; these tests are about the search.
+    private func githubIssues(_ runner: QueryRunner) throws -> (CustomPaletteScope, PaletteContext) {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("extensions/github/palettes/issues.yaml")
+        let text = try String(contentsOf: file, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.hasPrefix("when:") }
+            .joined(separator: "\n")
+        let (context, _, _) = try makeContext(files: ["issues.yaml": text])
+        let scope = CustomPaletteScope(
+            target: CustomPaletteTarget(
+                paletteID: "t/issues", node: "issues", exports: [:],
+                pill: PalettePill(title: "GitHub Issues", icon: "shippingbox")
+            ),
+            runner: runner.runner
+        )
+        scope.activate(context: context) {}
+        return (scope, context)
+    }
+
+    private static let githubRows = rows(
+        ##"{"number": 1122, "url": "u1", "title": "#1122 Make a collapsed pill round", "detail": "ethan · Open"}"##,
+        ##"{"number": 1093, "url": "u2", "title": "#1093 Read the ssh config", "detail": "someone · Closed"}"##,
+        ##"{"number": 7, "url": "u3", "title": "#7 First issue", "detail": "other · Closed"}"##
+    )
+
+    /// The rows of a run for the text join the first rows: the search reads
+    /// them all, a row that both runs give shows once, and the run's rows
+    /// that the search does not match follow in the command's order. An
+    /// empty field shows the first rows again with no new run.
+    @Test
+    func a_run_for_the_text_adds_its_rows_and_an_empty_field_shows_the_first_rows() async throws {
+        let runner = QueryRunner(answers: [
+            "": Self.rows("alpha", "beta"),
+            "be": Self.rows("zeta", "beta", "gamma", "bell"),
+        ])
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        #expect(titles(scope, "be", context) == ["beta"])
+        await waitUntil { titles(scope, "be", context).count == 4 }
+        let found = titles(scope, "be", context)
+        #expect(Set(found.prefix(2)) == ["beta", "bell"], "\(found)")
+        #expect(Array(found.suffix(2)) == ["zeta", "gamma"], "the rest in the command's order: \(found)")
+        #expect(titles(scope, "", context) == ["alpha", "beta"])
+        #expect(runner.texts == ["", "be"])
+    }
+
+    /// Back to the text of a finished run while a run for longer text
+    /// waits: the waiting run is cancelled, and its rows never show.
+    @Test
+    func going_back_to_earlier_text_cancels_the_run_for_the_longer_text() async throws {
+        let runner = QueryRunner(
+            answers: ["": Self.rows("base"), "f": Self.rows("fig"), "fo": Self.rows("fox food")],
+            held: ["fo"]
+        )
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "f", context)
+        await waitUntil { titles(scope, "f", context) == ["fig"] }
+        _ = titles(scope, "fo", context)
+        await waitUntil { runner.texts.contains("fo") }
+        #expect(titles(scope, "f", context) == ["fig"])
+        runner.release("fo")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(titles(scope, "f", context) == ["fig"], "the rows of fo must not show")
+        #expect(runner.texts == ["", "f", "fo"])
+    }
+
+    /// ⌘R runs the first listing and the run for the text again.
+    @Test
+    func a_retry_runs_the_first_listing_and_the_run_for_the_text_again() async throws {
+        let runner = QueryRunner(answers: ["": Self.rows("one"), "x": Self.rows("xray")])
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "x", context)
+        await waitUntil { titles(scope, "x", context) == ["xray"] }
+        scope.retry()
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "x", context)
+        await waitUntil { runner.texts.count == 4 }
+        #expect(runner.texts == ["", "x", "", "x"])
+    }
+
+    /// A run for older text that ends after newer text came never shows its
+    /// rows: until the newer run ends, the screen searches the rows it had.
+    @Test
+    func a_run_for_older_text_never_shows_its_rows() async throws {
+        let runner = QueryRunner(
+            answers: ["": Self.rows("base"), "a": Self.rows("a stale row b"), "ab": Self.rows("ab row")],
+            held: ["a", "ab"]
+        )
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "a", context)
+        await waitUntil { runner.texts.contains("a") }
+        #expect(titles(scope, "ab", context).isEmpty)
+        await waitUntil { runner.texts.contains("ab") }
+        runner.release("a")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(titles(scope, "ab", context).isEmpty, "the stale run's row matches ab, and must not show")
+        runner.release("ab")
+        await waitUntil { !titles(scope, "ab", context).isEmpty }
+        #expect(titles(scope, "ab", context) == ["ab row"])
+    }
+
+    /// While a run is on its way, the rows on screen stay, with no spinner,
+    /// until the run takes longer than `CustomPaletteScope.slowQuery`.
+    @Test
+    func the_rows_stay_while_a_run_is_on_its_way_and_a_slow_run_spins() async throws {
+        let runner = QueryRunner(answers: ["": Self.rows("bread", "butter"), "b": Self.rows("bagel")], held: ["b"])
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        #expect(titles(scope, "b", context) == ["bread", "butter"])
+        await waitUntil { runner.texts.contains("b") }
+        #expect(titles(scope, "b", context) == ["bread", "butter"])
+        #expect(scope.loading == nil, "a run that is not slow shows no spinner over rows")
+        await waitUntil { scope.loading != nil }
+        #expect(scope.loading != nil, "a slow run shows the spinner")
+        #expect(titles(scope, "b", context) == ["bread", "butter"])
+        runner.release("b")
+        await waitUntil { titles(scope, "b", context) == ["bagel"] }
+        #expect(scope.loading == nil)
+    }
+
+    /// A failed run for the text is the screen's failure; ⌘R runs it again.
+    @Test
+    func a_failed_run_for_the_text_is_the_failure_and_a_retry_runs_it_again() async throws {
+        let runner = QueryRunner(answers: ["": Self.rows("one")])
+        let (scope, context) = try queryScope(runner)
+        await waitUntil { scope.loading == nil }
+        _ = titles(scope, "q", context)
+        await waitUntil { scope.failure != nil }
+        #expect(scope.failure?.detail == "no answer")
+        #expect(runner.texts == ["", "q"])
+        _ = titles(scope, "q", context)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(runner.texts == ["", "q"], "the same text does not run again by itself")
+        scope.retry()
+        #expect(scope.failure == nil)
+        _ = titles(scope, "q", context)
+        await waitUntil { runner.texts.count == 3 }
+        #expect(runner.texts == ["", "q", "q"])
+    }
+
+    /// A listing with no `query:` runs once, as before: typing only
+    /// searches its rows, and its command gets no MACTERM_QUERY.
+    @Test
+    func a_listing_without_query_runs_once() async throws {
+        let runner = QueryRunner(answers: ["": Self.rows("alpha", "beta")])
+        let (scope, context) = try queryScope(runner, query: false)
+        await waitUntil { scope.loading == nil }
+        #expect(titles(scope, "be", context) == ["beta"])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(titles(scope, "be", context) == ["beta"])
+        #expect(runner.texts == [nil])
     }
 }

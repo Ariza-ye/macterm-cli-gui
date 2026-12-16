@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/macterm/macterm/main/assets/palette.schema.json
+name: GitHub Issues
+description: Show an issue of the project, or open its page
+requires: [gh]
+# A local check only. A git repository with no GitHub remote is not muted:
+# gh's own line says so. A remote project has no MACTERM_PROJECT_DIR.
+when: { run: '[ -n "$MACTERM_PROJECT_DIR" ] && git rev-parse --git-dir', unavailable: Not a git repository }
+root: issues
+nodes:
+  issues:
+    placeholder: Search by number, title, author or state...
+    # Up to 100 open issues, then the 30 newest closed ones. One JSON object
+    # per line: the title, the author and the state under it, and the
+    # Octicon of the state. A close as not planned or as a duplicate has
+    # GitHub's skip icon. For typed text, the same lists come from GitHub's
+    # search, which also finds an issue by its number, with or without #.
+    query: true
+    list: |
+      rows='.[] | {
+        number, url,
+        title: "#\(.number) \(.title)",
+        detail: ([.author.login // empty, {OPEN: "Open", CLOSED: "Closed"}[.state]] | join(" · ")),
+        icon: "icons/\(if .state == "OPEN" then "issue-opened"
+                        elif .stateReason == "NOT_PLANNED" or .stateReason == "DUPLICATE" then "skip"
+                        else "issue-closed" end).png"
+      }'
+      gh=$MACTERM_EXTENSION_DIR/gh.sh
+      set --
+      [ -z "$MACTERM_QUERY" ] || set -- --search "$MACTERM_QUERY"
+      "$gh" issue list "$@" --limit 100 --json number,title,author,state,stateReason,url --jq "$rows"
+      "$gh" issue list --state closed "$@" --limit 30 --json number,title,author,state,stateReason,url --jq "$rows"
+    title: .title
+    subtitle: .detail
+    icon: .icon
+    export: { NUMBER: .number, URL: .url }
+    enter: issue
+    alt: { title: Open in Browser, open: .url }
+  issue:
+    items:
+      - { title: Show Issue, icon: doc.text, action: { run: gh issue view "$NUMBER", in: split } }
+    # An item's open: and copy: are literal text, so the link comes from a
+    # listing of one row.
+    list: printf '%s\n' "$URL"
+    title: Open in Browser
+    icon: safari
+    action: { open: . }
+    alt: { title: Copy Link, copy: . }
+  # The Issues panel (extension.yaml). Up to 50 open issues, with the age
+  # as the detail. It works alone: it uses no export of another node. A
+  # folder with no GitHub repository shows its error in the card (gh.sh).
+  open:
+    list: |
+      rows='
+        def age:
+          ([now - (.createdAt | fromdate), 0] | max) as $s
+          | if $s < 3600 then "\($s / 60 | floor)m"
+            elif $s < 86400 then "\($s / 3600 | floor)h"
+            else "\($s / 86400 | floor)d" end;
+        .[] | {
+          number, url, age: age,
+          title: "#\(.number) \(.title)",
+          author: (.author.login // "")
+        }'
+      "$MACTERM_EXTENSION_DIR/gh.sh" --panel issue list --limit 50 --json number,title,author,url,createdAt --jq "$rows"
+    title: .title
+    subtitle: .author
+    detail: .age
+    icon: icons/issue-opened.png
+    export: { NUMBER: .number, URL: .url }
+    enter: issue
+    alt: { title: Open in Browser, open: .url }

@@ -72,8 +72,16 @@ struct CustomPaletteFile: Codable, Equatable {
         var rows: String?
         var title: String?
         var subtitle: String?
+        /// Short text at the trailing edge of a listing row.
+        var detail: String?
+        /// A listing row's dot: `ok`, `warning` or `error` (`PaletteRowState`).
+        var state: String?
         var icon: String?
         var match: [String]?
+        /// Whether the listing runs again with the typed text in
+        /// `MACTERM_QUERY`, so the search finds items the first run did
+        /// not list.
+        var query: Bool?
         var export: [String: String]?
         var enter: String?
         var action: Action?
@@ -126,7 +134,8 @@ struct CustomPaletteFile: Codable, Equatable {
     /// which `CustomPaletteFileTests` holds these to.
     static let fileKeys: Set<String> = ["name", "icon", "description", "requires", "when", "root", "nodes"]
     static let nodeKeys: Set<String> = [
-        "placeholder", "items", "list", "rows", "title", "subtitle", "icon", "match", "export", "enter", "action", "alt",
+        "placeholder", "items", "list", "rows", "title", "subtitle", "detail", "state", "icon", "match", "query", "export", "enter",
+        "action", "alt",
     ]
     static let itemKeys: Set<String> = ["title", "subtitle", "icon", "export", "enter", "action", "alt", "when"]
     static let conditionKeys: Set<String> = ["run", "unavailable"]
@@ -296,6 +305,7 @@ enum CustomPaletteExports {
     static let reserved: Set<String> = [
         CustomPaletteEnvironment.projectDirectoryKey,
         CustomPaletteEnvironment.projectNameKey,
+        CustomPaletteEnvironment.queryKey,
         CustomPaletteScript.commandVariable,
         CustomPaletteRequirements.variable,
         MactermExtension.directoryVariable,
@@ -358,6 +368,15 @@ struct CustomPalette: Equatable, Identifiable {
     let condition: CustomPaletteCondition?
     let root: String
     let nodes: [String: Node]
+    /// The icons that the file writes out (`iconUses(of:)`), each with its
+    /// place. `iconProblems(in:)` checks them.
+    let iconUses: [IconUse]
+
+    /// An `icon:` value of a node or an item, and where it is written.
+    struct IconUse: Equatable {
+        let place: String
+        let name: String
+    }
 
     struct Node: Equatable {
         let placeholder: String?
@@ -367,6 +386,13 @@ struct CustomPalette: Equatable, Identifiable {
         let listing: Listing?
         /// The glyph every row shows unless the row names its own.
         let icon: String?
+
+        /// `icon` when it is one value for the whole node. A listing's
+        /// `icon:` that starts with `.` is a path into each row, so it is
+        /// no glyph of the node, its written items or its pill.
+        var fixedIcon: String? {
+            listing != nil && icon?.hasPrefix(".") == true ? nil : icon
+        }
     }
 
     struct Item: Equatable {
@@ -388,9 +414,17 @@ struct CustomPalette: Equatable, Identifiable {
         let rowsPath: String?
         let title: String
         let subtitle: String?
+        /// Short text at the trailing edge of each row: a path or a literal.
+        let detail: String?
+        /// Each row's dot (`PaletteRowState`): a path or a literal.
+        let state: String?
         let icon: String?
         /// Fields searched; defaults to the title and subtitle.
         let match: [String]
+        /// `query: true`: the command runs again with the typed text
+        /// (`CustomPaletteEnvironment.queryKey`), and its rows replace the
+        /// first run's while the text is in the field.
+        var query = false
         let exports: [String: String]
         let outcome: CustomPaletteOutcome
         var alt: CustomPaletteAlt?
@@ -420,6 +454,7 @@ struct CustomPalette: Equatable, Identifiable {
             nodes[name] = try Self.validate(node, named: name, nodeNames: Set(file.nodes.keys))
         }
         self.nodes = nodes
+        iconUses = Self.iconUses(of: file)
     }
 
     private static func validate(_ node: CustomPaletteFile.Node, named name: String, nodeNames: Set<String>) throws -> Node {
@@ -460,7 +495,7 @@ struct CustomPalette: Equatable, Identifiable {
             )
         }
         guard let command = node.list else {
-            for key in ["rows", "title", "subtitle", "match", "export"] where node.hasListingField(key) {
+            for key in ["rows", "title", "subtitle", "detail", "state", "match", "query", "export"] where node.hasListingField(key) {
                 throw CustomPaletteError.invalid("\(name): \(key): belongs to a list: node")
             }
             if node.enter != nil || node.action != nil || node.alt != nil {
@@ -476,19 +511,57 @@ struct CustomPalette: Equatable, Identifiable {
             throw CustomPaletteError.invalid("\(name): match: needs at least one field, or leave it out")
         }
         let match = node.match ?? [title, node.subtitle].compactMap(\.self)
+        // A literal state is the same for every row, so a wrong one is a
+        // mistake of the file. A path is resolved for each row, and a wrong
+        // value there only gives that row no dot.
+        if let state = node.state, !state.hasPrefix("."), PaletteRowState(rawValue: state) == nil {
+            throw CustomPaletteError.invalid("\(name): state: must be ok, warning or error, or a path into the row")
+        }
         try CustomPaletteExports.validate(node.export, at: name)
         let listing = try Listing(
             command: command,
             rowsPath: node.rows,
             title: title,
             subtitle: node.subtitle,
+            detail: node.detail,
+            state: node.state,
             icon: node.icon,
             match: match,
+            query: node.query ?? false,
             exports: node.export ?? [:],
             outcome: outcome(enter: node.enter, action: node.action, at: name),
             alt: alt(node.alt, at: name)
         )
         return Node(placeholder: node.placeholder, items: items, listing: listing, icon: node.icon)
+    }
+
+    /// The icons that the file writes out, in the order of the node names:
+    /// each node's `icon:`, then the `icon:` of each of its items. A
+    /// listing's `icon:` that starts with `.` is a path into each row, and
+    /// its value is not known here, so it is not one of them.
+    static func iconUses(of file: CustomPaletteFile) -> [IconUse] {
+        file.nodes.sorted { $0.key < $1.key }.flatMap { name, node in
+            var uses: [IconUse] = []
+            if let icon = node.icon, node.list == nil || !icon.hasPrefix(".") {
+                uses.append(IconUse(place: name, name: icon))
+            }
+            for (index, item) in (node.items ?? []).enumerated() {
+                if let icon = item.icon {
+                    uses.append(IconUse(place: "\(name) item \(index + 1) (\(item.title))", name: icon))
+                }
+            }
+            return uses
+        }
+    }
+
+    /// The icons of the file that draw no glyph, each with its place: a
+    /// name that is not an SF Symbol on this Mac, or an icon file that is
+    /// outside the folder, missing, or the wrong size
+    /// (`ExtensionIconFiles.problem`). They do not stop the palette, because
+    /// an icon is only a glyph, and a symbol of a newer macOS is missing on
+    /// an older Mac (`SFSymbolNames.exists`).
+    func iconProblems(in files: ExtensionIconFiles) -> [String] {
+        iconUses.compactMap { use in files.problem(use.name).map { "\(use.place): \($0)" } }
     }
 }
 
@@ -498,7 +571,10 @@ private extension CustomPaletteFile.Node {
         case "rows": rows != nil
         case "title": title != nil
         case "subtitle": subtitle != nil
+        case "detail": detail != nil
+        case "state": state != nil
         case "match": match != nil
+        case "query": query != nil
         case "export": export != nil
         default: false
         }

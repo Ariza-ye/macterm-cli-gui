@@ -16,11 +16,11 @@ import Observation
 /// written — there are far more of those than there are genuine selection
 /// sites — while the views that render a specific window read this instead.
 ///
-/// Deliberately NOT a place for tab or pane selection yet. `Workspace`
-/// activeTabID and `TerminalTab.focusedPaneID` stay shared, so two windows
-/// showing the SAME project still share a selected tab. That is a real
-/// limitation, and not the case #345 asks for: its motivation is one project
-/// per Space, where the windows show different projects and never collide.
+/// Deliberately NOT a place for pane selection. `TerminalTab.focusedPaneID`
+/// stays shared, so two windows that show the SAME tab share its focused
+/// pane. That is a real limitation, and not the case #345 asks for: its
+/// motivation is one project per Space, where the windows show different
+/// projects and never collide.
 @MainActor
 @Observable
 final class WindowState: Identifiable {
@@ -32,12 +32,19 @@ final class WindowState: Identifiable {
     var activeProjectID: UUID? {
         didSet {
             guard activeProjectID != oldValue else { return }
+            showsProjectScreen = false
             expandActiveProject()
         }
     }
 
-    /// The rows whose sidebar sections are open in this window: projects and
-    /// groups (design 013). The saved key keeps its old name.
+    /// Whether this window shows the project screen (`EmptyProjectView`) of
+    /// `activeProjectID` in place of a tab, also when the project has tabs.
+    /// `AppState.showProjectScreen` sets it. A change of project clears it.
+    /// Saved as `WindowSnapshot.showsProjectScreen`.
+    var showsProjectScreen = false
+
+    /// The rows whose sidebar sections are open in this window: projects of
+    /// the tree (design 013). The saved key keeps its old name.
     ///
     /// Per window, and persisted (`WindowSnapshot.expandedProjectIDs`), so a
     /// relaunch keeps each section open or closed as the user left it. It
@@ -50,15 +57,29 @@ final class WindowState: Identifiable {
     /// A saved set that closed the active project therefore stays closed.
     var expandedRows: Set<UUID> = []
 
+    /// The sidebar's selection, rename draft and row order. On the window,
+    /// not on a view, because commands read the selection as their target
+    /// (`AppState.commandTarget(store:)`, design 013 §2.1). Both copies of
+    /// the sidebar (native and overlay) share it.
+    @ObservationIgnored
+    let sidebar = SidebarPresentationState()
+
+    /// The items that a command from the palette acts on, recorded when the
+    /// palette opens, before it takes the focus from the sidebar
+    /// (`AppState.commandTarget(store:)`). nil while the palette is closed.
+    @ObservationIgnored
+    var paletteTarget: [SidebarItem]?
+
     /// The tab this window shows for each project it has visited, keyed by
     /// project id.
     ///
     /// Per window so that two windows can show different tabs of one project.
-    /// `Workspace.activeTabID` stays the KEY window's selection — a mirror of
-    /// this map, the same shape as `AppState.activeProjectID` — so every "the
-    /// tab the user is working in" call site keeps working unchanged. Two
-    /// windows that select one tab draw the same panes, each with a surface of
-    /// its own (`SurfaceRegistry.surface(for:in:)`).
+    /// The project's active tab (`ModelMirror.activeTabID(of:)`) stays the KEY
+    /// window's selection — a mirror of this map, the same shape as
+    /// `AppState.activeProjectID` — so every "the tab the user is working in"
+    /// call site keeps working unchanged. Two windows that select one tab draw
+    /// the same panes, each with a surface of its own
+    /// (`SurfaceRegistry.surface(for:in:)`).
     var activeTabIDs: [UUID: UUID] = [:]
 
     /// This window's sidebar width.
@@ -97,7 +118,10 @@ final class WindowState: Identifiable {
     @ObservationIgnored
     var frame: String?
 
-    var isCommandPaletteVisible = false
+    var isCommandPaletteVisible = false {
+        didSet { if !isCommandPaletteVisible { paletteTarget = nil } }
+    }
+
     /// The view the palette and its breadcrumb row are drawn over while the
     /// palette is up — what Capture Palette frames
     /// (`PaletteScreenshot`). Unobserved; the palette sets it as it mounts.
@@ -107,8 +131,21 @@ final class WindowState: Identifiable {
     /// the root itself. Every push and pop goes through the methods below,
     /// which own a frame's end of life (`PaletteScope.deactivate`); the
     /// panel owns its start, since activation needs the palette's context.
-    /// Emptied whenever the palette closes.
+    ///
+    /// A close keeps the screens, the text and the selected row for the
+    /// next open of this window (`keepPaletteForNextOpen`): what was on
+    /// screen when it closed. A run of a row ends the task and starts the
+    /// next open on the root (`endPaletteTask`). Nothing is kept across a
+    /// window close or a hide (`forgetPalette`), or an app restart.
     private(set) var paletteStack: [PaletteFrame] = []
+
+    /// The palette's text in this window: a search, or an input screen's
+    /// value. Kept with the stack.
+    var paletteQuery = ""
+
+    /// The id of the row that was selected (`PaletteItem.id`), so that the
+    /// next open selects it again when its screen lists it.
+    var paletteSelection: String?
 
     /// The screen on top, nil on the root.
     var paletteScope: PaletteScopeID? { paletteStack.last?.scopeID }
@@ -135,10 +172,14 @@ final class WindowState: Identifiable {
     /// Shows `scope` alone — a screen's own chord, from wherever the
     /// palette was — or the root for nil.
     func showPaletteScope(_ scope: PaletteScopeID?) {
+        showPalettePath(scope.map { [$0] } ?? [])
+    }
+
+    /// Shows `scopes`, root first, as if each was entered from the one
+    /// before it: a click on a row of an extension panel opens its path.
+    func showPalettePath(_ scopes: [PaletteScopeID]) {
         resetPaletteStack()
-        if let scope {
-            paletteStack = [PaletteFrame(scope)]
-        }
+        paletteStack = scopes.map { PaletteFrame($0) }
     }
 
     /// Back to the root.
@@ -148,10 +189,42 @@ final class WindowState: Identifiable {
         popped.forEach { $0.scope.deactivate() }
     }
 
-    var isNewRemoteProjectSheetPresented = false
-    /// The fields that the palette filled in for the sheet: it checks them
-    /// at once. nil: the sheet opens empty.
-    var newRemoteProjectDraft: NewRemoteProjectDraft?
+    /// The palette closed with no run: keep what it showed for the next
+    /// open.
+    ///
+    /// Some screens are about a target that can be gone by then: an input
+    /// screen and a move of rows (`PaletteScopeID.keepsAcrossClose`). The
+    /// close drops such a screen and every screen above it. The palette
+    /// then opens on the screen under it, with that screen's text.
+    ///
+    /// Each kept screen gets a new scope, so its listing runs again when it
+    /// shows (`PaletteScope.activate`). The old scopes stop here.
+    func keepPaletteForNextOpen() {
+        let kept = paletteStack.prefix { $0.scopeID.keepsAcrossClose }
+        guard !paletteStack.isEmpty else { return }
+        let dropped = kept.count < paletteStack.count
+        let old = paletteStack
+        paletteStack = kept.map { PaletteFrame($0.scopeID, pill: $0.pill) }
+        old.forEach { $0.scope.deactivate() }
+        if dropped {
+            paletteQuery = paletteStack.last?.scope.initialQuery ?? ""
+            paletteSelection = nil
+        }
+    }
+
+    /// A row ran: the next open starts on the root, empty.
+    func endPaletteTask() {
+        resetPaletteStack()
+        paletteQuery = ""
+        paletteSelection = nil
+    }
+
+    /// The window closed or hid: keep nothing.
+    func forgetPalette() {
+        isCommandPaletteVisible = false
+        endPaletteTask()
+    }
+
     /// The password editor sheet up in this window — the palette's Password
     /// Manager adding an entry.
     var passwordEditor: PasswordEditorRequest?
@@ -162,9 +235,10 @@ final class WindowState: Identifiable {
         expandActiveProject()
     }
 
-    /// The pinned workspace has no section to open.
+    /// A project of a sidebar section (Pinned, Scratch Tabs) has no row to
+    /// open: its id in the set opens nothing.
     private func expandActiveProject() {
-        guard let activeProjectID, activeProjectID != PinnedTabs.workspaceID else { return }
+        guard let activeProjectID else { return }
         expandedRows.insert(activeProjectID)
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The v2 server (src/server.zig and the files it names): `zmx server`, its socket in the runtime
+# The v2 server (src/server.zig and the files it names): `zmx _internal server`, its socket in the runtime
 # directory, and its requests and events on channel 0. test/v2client.py is
 # the client.
 
@@ -29,7 +29,7 @@ mode_of() {
 }
 
 @test "server: starts once, and its socket belongs to the user only" {
-  run "$ZMX" server
+  run "$ZMX" _internal server
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   [ -S "$MACTERM_RUNTIME_DIR/.server" ]
@@ -38,14 +38,14 @@ mode_of() {
   first=$(python3 "$BATS_TEST_DIRNAME/v2client.py" server-pid)
 
   # A second start finds the first server and leaves it.
-  run "$ZMX" server
+  run "$ZMX" _internal server
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   [ "$(python3 "$BATS_TEST_DIRNAME/v2client.py" server-pid)" = "$first" ]
 }
 
 @test "server: hello, then a refusal for a low level or a CLI of another build" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 from v2client import ServerClient
 c = ServerClient()
@@ -72,7 +72,7 @@ from v2client import wait_dead
 pid = c.peer_pid()
 os.kill(pid, signal.SIGKILL)
 wait_dead(pid)
-os.system(os.environ["ZMX"] + " server")
+os.system(os.environ["ZMX"] + " _internal server")
 again = ServerClient()
 again.wait(lambda: again.control(), what="hello")
 assert again.control()[0]["epoch"] != h["epoch"]
@@ -80,7 +80,7 @@ PY
 }
 
 @test "server: create, attach, list, info, kill" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os
 from v2client import Client, ServerClient, alive, wait_dead
@@ -127,7 +127,7 @@ PY
 }
 
 @test "server: create refuses a bad id or folder, and says why a start failed" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 from v2client import ServerClient
 c = ServerClient()
@@ -142,32 +142,69 @@ assert c.sessions() == {}
 PY
 }
 
-@test "server: an exit is an event, and the session keeps its status until a kill" {
-  "$ZMX" server
+@test "server: an exit is an event, and the session keeps its status until a client reads it" {
+  "$ZMX" _internal server
   python3 - <<'PY'
+import time
 from v2client import ServerClient, alive, wait_dead
 c = ServerClient()
 s = c.call("session.create", id="e1", command=[b"/bin/sh", b"-c", b"sleep 0.3; exit 7"])["session"]
 ev = c.wait_event("session.exit")
 assert ev == {"id": "e1", "code": 7}, ev
+# The event is not a read: the session keeps the status.
+time.sleep(0.3)
+assert alive(s["pid"]), s
+
+# A create without replace_exited does not read it either.
+r = c.request("session.create", id="e1", command=[b"/bin/sh"])
+assert r["err"]["code"] == "exited", r
+assert alive(s["pid"]), s
+
+# An info that shows the status is a read: the server ends the session.
 info = c.call("session.info", id="e1")["session"]
 assert info["state"] == "exited" and info["code"] == 7, info
-assert alive(info["pid"]), info
-
-# Another client sees the same status.
-d = ServerClient()
-assert d.sessions()["e1"]["code"] == 7
-
-c.call("session.kill", id="e1")
-assert c.sessions() == {}
 wait_dead(info["pid"])
+assert c.sessions() == {}
 # One exit event for each session.
 assert len(c.events("session.exit")) == 1, c.events()
+
+# A list that shows the status is a read too.
+s = c.call("session.create", id="e2", command=[b"/bin/sh", b"-c", b"exit 3"])["session"]
+c.wait_event("session.exit", lambda a: a["id"] == "e2")
+d = ServerClient()
+assert d.sessions()["e2"]["code"] == 3
+wait_dead(s["pid"])
+assert c.sessions() == {}
+PY
+}
+
+@test "server: a create with replace_exited ends an exited session and starts a new one" {
+  "$ZMX" _internal server
+  python3 - <<'PY'
+from v2client import ServerClient, Client, alive, wait_dead
+c = ServerClient()
+old = c.call("session.create", id="r1", command=[b"/bin/sh", b"-c", b"exit 5"])["session"]
+c.wait_event("session.exit", lambda a: a["id"] == "r1")
+new = c.call("session.create", id="r1", command=[b"/bin/sh"], replace_exited=True)["session"]
+assert new["state"] == "running" and new["pid"] != old["pid"], (old, new)
+wait_dead(old["pid"])
+assert c.sessions()["r1"]["pid"] == new["pid"]
+a = Client("r1")
+a.attach()
+a.type("printf 'new-%s\\n' shell\r")
+a.wait_output("new-shell")
+a.close()
+
+# A running session is given out as it is.
+same = c.call("session.create", id="r1", command=[b"/bin/sh"], replace_exited=True)["session"]
+assert same["pid"] == new["pid"], same
+c.call("session.kill", id="r1")
+assert c.sessions() == {}
 PY
 }
 
 @test "server: a kill -9 of the server ends no session, and a new server lists them with their exit status" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os, signal, time
 from v2client import Client, ServerClient, alive, wait_dead
@@ -191,7 +228,7 @@ time.sleep(0.2)
 for s in (run, done, later):
     assert alive(s["pid"]), s
 
-os.system(os.environ["ZMX"] + " server")
+os.system(os.environ["ZMX"] + " _internal server")
 n = ServerClient()
 got = n.sessions()
 assert sorted(got) == ["done", "later", "run"], got
@@ -199,17 +236,18 @@ assert got["run"]["state"] == "running" and got["run"]["pid"] == run["pid"], got
 assert got["done"]["state"] == "exited" and got["done"]["code"] == 3, got
 assert got["later"]["state"] == "exited" and got["later"]["code"] == 5, got
 
-# The new server ends them as the old one would have.
-for id in ("run", "done", "later"):
-    n.call("session.kill", id=id)
-assert n.sessions() == {}
-for s in (run, done, later):
+# The list read the exit status: the new server ends those sessions.
+for s in (done, later):
     wait_dead(s["pid"])
+assert sorted(n.sessions()) == ["run"], n.sessions()
+n.call("session.kill", id="run")
+assert n.sessions() == {}
+wait_dead(run["pid"])
 PY
 }
 
 @test "server: server.exit leaves every session running" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os
 from v2client import Client, ServerClient, alive, wait_dead
@@ -220,7 +258,7 @@ assert c.call("server.exit") == {}
 # The socket is gone when the reply comes, so a start right after it
 # starts a new server.
 assert not os.path.exists(os.path.join(os.environ["MACTERM_RUNTIME_DIR"], ".server"))
-assert os.system(os.environ["ZMX"] + " server") == 0
+assert os.system(os.environ["ZMX"] + " _internal server") == 0
 c.wait_closed()
 assert alive(s["pid"])
 
@@ -237,7 +275,7 @@ PY
 }
 
 @test "server: a session of another build at the lowest level is listed" {
-  "$ZMX" server
+  "$ZMX" _internal server
   # A session process as an older build answers: the lowest level that the
   # server accepts, another build, a cap and fields that this build does not
   # know.
@@ -271,7 +309,7 @@ PY
   pid=$(python3 "$BATS_TEST_DIRNAME/v2client.py" server-pid)
   kill -KILL "$pid"
   while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 from v2client import ServerClient
 c = ServerClient()
@@ -284,7 +322,7 @@ PY
 }
 
 @test "server: exits when it has no session and no client" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os, time
 from v2client import ServerClient, alive, wait_dead
@@ -307,7 +345,7 @@ PY
 }
 
 @test "server: a kill ends a shell that ignores SIGHUP" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 from v2client import ServerClient, wait_dead
 c = ServerClient()
@@ -338,12 +376,17 @@ while True:
     try:
         conn.sendall(frame(CONTROL, MSG, pack({"level": 0, "min_level": 0, "build": "0.9.0", "role": "session",
                                                 "epoch": 9, "caps": []})))
+        # A real session keeps its end open until the server closes it. If
+        # the fake closes first, the server's hello write can fail. The
+        # server then takes the session for gone and does not list it.
+        while conn.recv(4096):
+            pass
     except OSError:
         pass  # The server's check connects and closes at once.
     conn.close()
 PY
   for _ in $(seq 50); do [[ -f "$RT/fake.ready" ]] && break; sleep 0.1; done
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os, signal
 from v2client import ServerClient, wait_dead
@@ -361,7 +404,7 @@ PY
 }
 
 @test "server: command.run returns the output and the status, and ends a command that runs too long" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os, time
 from v2client import ServerClient
@@ -404,7 +447,7 @@ PY
 }
 
 @test "server: attention flags survive a server restart, and pane.seen clears them with an event to a second client" {
-  "$ZMX" server
+  "$ZMX" _internal server
   python3 - <<'PY'
 import os
 from v2client import Client, ServerClient
@@ -416,7 +459,7 @@ a.type("printf '\\033]133;C\\007\\033]133;D;0\\007\\007'\r")
 c.wait_event("pane.attention", lambda x: x["id"] == "att" and x["unseen"] and x["bell"])
 assert c.sessions()["att"]["unseen"] is True
 c.call("server.exit")
-assert os.system(os.environ["ZMX"] + " server") == 0
+assert os.system(os.environ["ZMX"] + " _internal server") == 0
 c.wait_closed()
 
 # A new server reads the flags again from the session.
@@ -437,7 +480,7 @@ PY
 }
 
 @test "server: link.open opens a UDP port for the link, link.close frees it" {
-  MACTERM_LINK_PORTS=62501-62599 "$ZMX" server
+  MACTERM_LINK_PORTS=62501-62599 "$ZMX" _internal server
   python3 - <<'PY'
 import socket, time
 from v2client import ServerClient
@@ -483,7 +526,7 @@ PY
 }
 
 @test "server: link.open fails when the host turns the link off" {
-  MACTERM_LINK=off "$ZMX" server
+  MACTERM_LINK=off "$ZMX" _internal server
   python3 - <<'PY'
 from v2client import ServerClient
 c = ServerClient(level=3)

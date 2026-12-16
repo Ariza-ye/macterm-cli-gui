@@ -9,7 +9,7 @@ private let logger = Logger(subsystem: appBundleID, category: "ProjectMemoryStor
 ///
 /// Each file is a ring of at most `capacity` entries, oldest first. A file
 /// that is present but does not decode is never written over
-/// (`loadFailed`), as for `projects.json`: a bad read must not wipe a
+/// (`loadFailed`), as for `model.json`: a bad read must not wipe a
 /// project's memory at the next command.
 @MainActor @Observable
 final class ProjectMemoryStore {
@@ -67,6 +67,8 @@ final class ProjectMemoryStore {
         scheduleSave(projectID)
     }
 
+    /// Adds an entry at the end. Each one is recorded at its command's end,
+    /// so the list is in the order of the ends.
     func append(_ entry: MemoryEntry, to projectID: UUID) {
         var list = entries(for: projectID)
         list.append(entry)

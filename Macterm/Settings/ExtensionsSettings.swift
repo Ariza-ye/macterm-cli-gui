@@ -49,7 +49,7 @@ struct ExtensionsSettings: View {
                         containers. Install one from the list, or write your own.
                         """
                     ),
-                    docs: .extensionsSettings
+                    docs: .extensions
                 )
             }
             Section {
@@ -293,7 +293,7 @@ private struct ExtensionCard: View {
             HStack(spacing: 6) {
                 if let problem = installed.problem {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(MactermTheme.failure)
+                        .foregroundStyle(.red)
                         .help(problem)
                 }
                 // A glyph only, as the book button: the card is too narrow

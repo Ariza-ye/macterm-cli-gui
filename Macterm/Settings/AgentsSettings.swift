@@ -261,7 +261,7 @@ struct AgentsSettings: View {
                 if !partners.isEmpty {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(MactermTheme.warning)
+                        .foregroundStyle(Color.orange)
                 }
                 Spacer(minLength: 0)
                 KeybindButton(
@@ -279,7 +279,7 @@ struct AgentsSettings: View {
             if !partners.isEmpty {
                 Text("Conflicts with \(partners.joined(separator: ", "))")
                     .font(.system(size: 11))
-                    .foregroundStyle(MactermTheme.warning)
+                    .foregroundStyle(Color.orange)
             }
         }
     }
@@ -681,7 +681,7 @@ private struct AgentInterceptRuleEditorSheet: View {
                 } footer: {
                     Text(validationError ??
                         String(localized: "Enter the ACP v1 stdio command that Macterm runs for this terminal command."))
-                        .foregroundStyle(validationError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(MactermTheme.failure))
+                        .foregroundStyle(validationError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.red))
                 }
             }
             .formStyle(.grouped)

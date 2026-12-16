@@ -37,14 +37,14 @@
         "tutor",
         "ssh",
         "skills",
-        "askpass",
+        "_internal",
         "host",
         "help"
       ],
       "usage" : "macterm <subcommand>"
     },
     {
-      "abstract" : "Show whether Macterm is running and which project is active.",
+      "abstract" : "Show whether the Macterm app and its server are running.",
       "arguments" : [
 
       ],
@@ -52,7 +52,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -93,7 +93,7 @@
       "usage" : "macterm status [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "List, create, select, rename, and remove projects.",
+      "abstract" : "List, create, select, rename, move, and remove projects.",
       "arguments" : [
 
       ],
@@ -132,10 +132,11 @@
 
       ],
       "debug" : false,
+      "discussion" : "The list is in sidebar order: a project, then the projects in it. On a terminal, the list shows as a tree. To a pipe, each project is one line, with the name of its parent (\"-\" at the top level).",
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -192,7 +193,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Display name. The default is the name of the directory.",
+          "abstract" : "Display name, with no \">\". The default is the name of the directory.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -201,6 +202,17 @@
           "optional" : true,
           "repeating" : false,
           "value" : "name"
+        },
+        {
+          "abstract" : "Project to put the new project in (name, UUID, or index). The default is the top level.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--parent"
+          ],
+          "optional" : true,
+          "repeating" : false,
+          "value" : "parent"
         },
         {
           "abstract" : "Select the project too.",
@@ -223,7 +235,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -262,13 +274,13 @@
       "subcommands" : [
 
       ],
-      "usage" : "macterm project create <path> [--name <name>] [--select] [--skip-folder-check] [--socket <socket>] [--json]"
+      "usage" : "macterm project create <path> [--name <name>] [--parent <parent>] [--select] [--skip-folder-check] [--socket <socket>] [--json]"
     },
     {
       "abstract" : "Make a project active.",
       "arguments" : [
         {
-          "abstract" : "Project name, UUID, or index.",
+          "abstract" : "Project name, path of names (quote it: \"Work>api\"), UUID, or index.",
           "hidden" : false,
           "name" : "project",
           "optional" : false,
@@ -290,7 +302,7 @@
           "value" : "window"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -335,14 +347,14 @@
       "abstract" : "Rename a project.",
       "arguments" : [
         {
-          "abstract" : "Project name, UUID, or index.",
+          "abstract" : "Project name, path of names (quote it: \"Work>api\"), UUID, or index.",
           "hidden" : false,
           "name" : "project",
           "optional" : false,
           "repeating" : false
         },
         {
-          "abstract" : "New name for the project.",
+          "abstract" : "New name for the project, with no \">\".",
           "hidden" : false,
           "name" : "name",
           "optional" : false,
@@ -353,7 +365,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -395,10 +407,10 @@
       "usage" : "macterm project rename <project> <name> [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "Remove a project. This kills the zmx sessions of its panes.",
+      "abstract" : "Remove a project and every project inside it. This kills the zmx sessions of their panes.",
       "arguments" : [
         {
-          "abstract" : "Project name, UUID, or index.",
+          "abstract" : "Project name, path of names (quote it: \"Work>api\"), UUID, or index.",
           "hidden" : false,
           "name" : "project",
           "optional" : false,
@@ -409,7 +421,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Remove even if a pane has a running program.",
+          "abstract" : "Remove even if a pane of one of them has a running program.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -419,7 +431,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -508,7 +520,7 @@
           "value" : "summary"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -550,7 +562,7 @@
       "usage" : "macterm project memory <project> [--set <set>] [--panel <panel>] [--summary <summary>] [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "List, create, select, reorder, and close tabs.",
+      "abstract" : "List, create, select, move, and close tabs.",
       "arguments" : [
 
       ],
@@ -580,6 +592,7 @@
         "move",
         "rename",
         "close",
+        "remove",
         "merge"
       ],
       "usage" : "macterm tab <subcommand>"
@@ -604,7 +617,7 @@
           "value" : "project"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -686,7 +699,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -764,7 +777,7 @@
           "value" : "window"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -806,7 +819,7 @@
       "usage" : "macterm tab select <tab> [--project <project>] [--window <window>] [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "Move a tab to a slot. The slot is the final position of the tab in the `tab list` order, counted from 1.",
+      "abstract" : "Move a tab to a slot, to another project, or both.",
       "arguments" : [
         {
           "abstract" : "Tab title, UUID, or index (tab:3).",
@@ -819,13 +832,25 @@
           "abstract" : "Destination slot: the position of the tab at the end, counted from 1.",
           "hidden" : false,
           "name" : "slot",
-          "optional" : false,
+          "optional" : true,
           "repeating" : false
         }
       ],
       "debug" : false,
+      "discussion" : "The slot is the final position of the tab in the `tab list` order, counted from 1. With --to-project, the tab goes to the end of the tabs of that project, and the slot is in that project.",
       "hidden" : false,
       "options" : [
+        {
+          "abstract" : "Destination project (name, UUID, or index).",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--to-project"
+          ],
+          "optional" : true,
+          "repeating" : false,
+          "value" : "to-project"
+        },
         {
           "abstract" : "Project scope. The default is the active project.",
           "debug" : false,
@@ -838,7 +863,7 @@
           "value" : "project"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -877,7 +902,7 @@
       "subcommands" : [
 
       ],
-      "usage" : "macterm tab move <tab> <slot> [--project <project>] [--socket <socket>] [--json]"
+      "usage" : "macterm tab move <tab> [<slot>] [--to-project <to-project>] [--project <project>] [--socket <socket>] [--json]"
     },
     {
       "abstract" : "Rename a tab, or use --reset to restore its automatic title.",
@@ -922,7 +947,7 @@
           "value" : "project"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -999,7 +1024,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1041,7 +1066,84 @@
       "usage" : "macterm tab close <tab> [--project <project>] [--force] [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "[debug] Merge a tab into the active tab, next to a pane (--dest) or at the edge of the workspace.",
+      "abstract" : "Remove a tab. This is the same as `tab close`.",
+      "arguments" : [
+        {
+          "abstract" : "Tab title, UUID, or index (tab:3).",
+          "hidden" : false,
+          "name" : "tab",
+          "optional" : false,
+          "repeating" : false
+        }
+      ],
+      "debug" : false,
+      "hidden" : false,
+      "options" : [
+        {
+          "abstract" : "Project scope. The default is the active project.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--project"
+          ],
+          "optional" : true,
+          "repeating" : false,
+          "value" : "project"
+        },
+        {
+          "abstract" : "Close even if a pane has a running program.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--force"
+          ],
+          "optional" : true,
+          "repeating" : false
+        },
+        {
+          "abstract" : "Server socket path. It overrides discovery.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--socket"
+          ],
+          "optional" : true,
+          "repeating" : false,
+          "value" : "socket"
+        },
+        {
+          "abstract" : "Print the raw JSON payload instead of a table.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "--json"
+          ],
+          "optional" : true,
+          "repeating" : false
+        },
+        {
+          "abstract" : "Show help information.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "-h",
+            "--help"
+          ],
+          "optional" : true,
+          "repeating" : false
+        }
+      ],
+      "path" : [
+        "tab",
+        "remove"
+      ],
+      "subcommands" : [
+
+      ],
+      "usage" : "macterm tab remove <tab> [--project <project>] [--force] [--socket <socket>] [--json]"
+    },
+    {
+      "abstract" : "[debug] Merge a tab into the active tab, next to a pane (--dest) or at the edge of the tab.",
       "arguments" : [
 
       ],
@@ -1071,7 +1173,7 @@
           "value" : "zone"
         },
         {
-          "abstract" : "Destination pane in the active tab (UUID or index). Leave it out for the edge of the workspace.",
+          "abstract" : "Destination pane in the active tab (UUID or index). Leave it out for the edge of the tab.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1093,7 +1195,7 @@
           "value" : "project"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1175,7 +1277,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1225,7 +1327,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1281,7 +1383,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1342,7 +1444,7 @@
           "value" : "window"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1426,7 +1528,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1509,7 +1611,7 @@
           "value" : "run"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1576,7 +1678,7 @@
           "value" : "size"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1632,7 +1734,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1682,7 +1784,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1748,7 +1850,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1814,8 +1916,7 @@
         "palette"
       ],
       "subcommands" : [
-        "list",
-        "exec"
+        "list"
       ],
       "usage" : "macterm palette <subcommand>"
     },
@@ -1828,7 +1929,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -1897,8 +1998,8 @@
         }
       ],
       "path" : [
-        "palette",
-        "exec"
+        "_internal",
+        "palette-exec"
       ],
       "subcommands" : [
 
@@ -1979,7 +2080,7 @@
           "value" : "tab"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2073,7 +2174,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2177,7 +2278,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2304,7 +2405,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2409,7 +2510,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2513,7 +2614,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2625,7 +2726,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2726,7 +2827,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2820,7 +2921,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -2936,7 +3037,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3052,7 +3153,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3094,7 +3195,7 @@
       "usage" : "macterm pane resize --cols <cols> --rows <rows> [--project <project>] [--tab <tab>] [--pane <pane>] [--session <session>] [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "[debug] Move a pane, next to another pane (--dest) or to the edge of the workspace.",
+      "abstract" : "[debug] Move a pane, next to another pane (--dest) or to the edge of the tab.",
       "arguments" : [
 
       ],
@@ -3113,7 +3214,7 @@
           "value" : "zone"
         },
         {
-          "abstract" : "Destination pane (UUID or index, same tab). Leave it out for the edge of the workspace.",
+          "abstract" : "Destination pane (UUID or index, same tab). Leave it out for the edge of the tab.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3168,7 +3269,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3273,7 +3374,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3384,7 +3485,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3478,7 +3579,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3578,7 +3679,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3689,7 +3790,7 @@
           "value" : "session"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3769,7 +3870,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3825,7 +3926,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3881,7 +3982,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -3952,7 +4053,7 @@
       "usage" : "macterm layout <subcommand>"
     },
     {
-      "abstract" : "Change the workspace to match the layout file of the project.",
+      "abstract" : "Change the tabs of the project to match its layout file.",
       "arguments" : [
 
       ],
@@ -3981,7 +4082,7 @@
           "repeating" : false
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -4023,7 +4124,7 @@
       "usage" : "macterm layout apply [--project <project>] [--force] [--socket <socket>] [--json]"
     },
     {
-      "abstract" : "Save the live workspace as the project's layout file.",
+      "abstract" : "Save the live tabs of the project as its layout file.",
       "arguments" : [
 
       ],
@@ -4042,7 +4143,7 @@
           "value" : "project"
         },
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -4100,7 +4201,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -4246,7 +4347,7 @@
         }
       ],
       "debug" : false,
-      "discussion" : "Prints Agent Skills: SKILL.md files that Claude Code, Codex, OpenCode, Gemini CLI, Cursor and other agents load from a skills directory. They teach an agent to run commands in panes and read their output, to build a workspace that persists, to run sub-agents in panes of their own, and to write extensions that add screens to the command palette. There is no installer. The agent installs them itself. To set one up, give it this prompt:\n\n  Run `macterm skills` and install each skill it prints into your skills\n  directory as <name>/SKILL.md, exactly as printed. Then tell me what you\n  installed and where. (Outside a Macterm pane, `macterm` is\n  /Applications/Macterm.app/Contents/Resources/bin/macterm.)\n\nWith no arguments, it prints every skill after a short header about the install. A line with its path introduces each skill (==> <name>/SKILL.md <==). With a name, it prints only that SKILL.md, exactly as it is, ready to redirect into place.",
+      "discussion" : "Prints Agent Skills: SKILL.md files that Claude Code, Codex, OpenCode, Gemini CLI, Cursor and other agents load from a skills directory. They teach an agent to run commands in panes and read their output, to build a project and save its layout, to run sub-agents in panes of their own, and to write extensions that add screens to the command palette. There is no installer. The agent installs them itself. To set one up, give it this prompt:\n\n  Run `macterm skills` and install each skill it prints into your skills\n  directory as <name>/SKILL.md, exactly as printed. Then tell me what you\n  installed and where. (Outside a Macterm pane, `macterm` is\n  /Applications/Macterm.app/Contents/Resources/bin/macterm.)\n\nWith no arguments, it prints every skill after a short header about the install. A line with its path introduces each skill (==> <name>/SKILL.md <==). With a name, it prints only that SKILL.md, exactly as it is, ready to redirect into place.",
       "hidden" : false,
       "options" : [
         {
@@ -4316,12 +4417,42 @@
         }
       ],
       "path" : [
+        "_internal",
         "askpass"
       ],
       "subcommands" : [
 
       ],
-      "usage" : "macterm askpass [<prompt>]"
+      "usage" : "macterm _internal askpass [<prompt>]"
+    },
+    {
+      "abstract" : "Commands that Macterm runs. You do not.",
+      "arguments" : [
+
+      ],
+      "debug" : false,
+      "hidden" : true,
+      "options" : [
+        {
+          "abstract" : "Show help information.",
+          "debug" : false,
+          "hidden" : false,
+          "names" : [
+            "-h",
+            "--help"
+          ],
+          "optional" : true,
+          "repeating" : false
+        }
+      ],
+      "path" : [
+        "_internal"
+      ],
+      "subcommands" : [
+        "askpass",
+        "palette-exec"
+      ],
+      "usage" : "macterm _internal <subcommand>"
     },
     {
       "abstract" : "[debug] Open or end a host's ssh connection, or reach its server.",
@@ -4368,7 +4499,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -4424,7 +4555,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [
@@ -4480,7 +4611,7 @@
       "hidden" : false,
       "options" : [
         {
-          "abstract" : "Control socket path. It overrides discovery.",
+          "abstract" : "Server socket path. It overrides discovery.",
           "debug" : false,
           "hidden" : false,
           "names" : [

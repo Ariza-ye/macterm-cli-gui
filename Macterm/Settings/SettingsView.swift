@@ -761,11 +761,12 @@ private struct GeneralSettings: View {
                 Section("Session Persistence") {
                     Label {
                         Text(zmxUnavailableReason)
+                            .foregroundStyle(.secondary)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
                     }
                     .font(.system(size: 11))
-                    .foregroundStyle(MactermTheme.warning)
                 }
             }
 
@@ -1140,7 +1141,7 @@ private struct GhosttyConfigFileRow: View {
                 // for a broken path is fixing it.
                 Button(action: onEdit) {
                     Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(MactermTheme.warning)
+                        .foregroundStyle(.orange)
                         .frame(width: 16)
                 }
                 .buttonStyle(.plain)
@@ -1212,7 +1213,7 @@ extension View {
 private struct FullDiskAccessBanner: View {
     var body: some View {
         Section {
-            SettingsInfoBlock(symbol: "exclamationmark.triangle.fill", tint: MactermTheme.warning) {
+            SettingsInfoBlock(symbol: "exclamationmark.triangle.fill", tint: .orange) {
                 Text("Full Disk Access is off")
                 Text("""
                 macOS asks for each folder when a terminal command reads Documents, Downloads, \
@@ -1239,7 +1240,7 @@ private struct FullDiskAccessBanner: View {
 private struct NotificationPermissionBanner: View {
     var body: some View {
         Section {
-            SettingsInfoBlock(symbol: "exclamationmark.triangle.fill", tint: MactermTheme.warning) {
+            SettingsInfoBlock(symbol: "exclamationmark.triangle.fill", tint: .orange) {
                 Text("Macterm has no notification permission")
                 Text("Your Ghostty config asks for notifications.")
                     .settingsSecondaryText()
@@ -1260,9 +1261,6 @@ private struct AppearanceSettings: View {
     // not `@AppStorage`, which would bind to the banned `UserDefaults.standard`.
     @State private var tabIconSymbol: String = Preferences.shared.tabIconSymbol
     @State private var sidebarIconSize: String = Preferences.shared.sidebarIconSize.rawValue
-    @State private var showAgentIcons: Bool = Preferences.shared.showAgentIcons
-    @State private var showTabStatusIndicator: Bool = Preferences.shared.showTabStatusIndicator
-    @State private var showSpinnerOverAgentIcons: Bool = Preferences.shared.showSpinnerOverAgentIcons
     @State private var autoAssignProjectColors: Bool = Preferences.shared.autoAssignProjectColors
     @State private var peekSidebarWhenHidden: Bool = Preferences.shared.peekSidebarWhenHidden
     @State private var showNewProjectButton: Bool = Preferences.shared.showNewProjectButton
@@ -1403,31 +1401,6 @@ private struct AppearanceSettings: View {
                     .onChange(of: autoAssignProjectColors) { _, v in
                         Preferences.shared.autoAssignProjectColors = v
                     }
-
-                Toggle("Show AI agent icons", isOn: $showAgentIcons)
-                    .onChange(of: showAgentIcons) { _, v in
-                        Preferences.shared.showAgentIcons = v
-                    }
-
-                Toggle(isOn: $showTabStatusIndicator) {
-                    Text("Show tab status indicator")
-                    Text("Shows a spinner while a command runs. Shows a dot when the command ends.")
-                        .settingsDescription()
-                }
-                .onChange(of: showTabStatusIndicator) { _, v in
-                    Preferences.shared.showTabStatusIndicator = v
-                }
-
-                Group {
-                    Toggle(isOn: $showSpinnerOverAgentIcons) {
-                        Text("Show spinner over agent icons").dimsWhenDisabled()
-                    }
-                    .onChange(of: showSpinnerOverAgentIcons) { _, v in
-                        Preferences.shared.showSpinnerOverAgentIcons = v
-                    }
-                }
-                .disabled(!(showTabStatusIndicator && showAgentIcons))
-                .padding(.leading, 16)
 
                 Toggle("Show new project button", isOn: $showNewProjectButton)
                     .onChange(of: showNewProjectButton) { _, v in Preferences.shared.showNewProjectButton = v }
@@ -1861,18 +1834,16 @@ private struct KeymapSettings: View {
     """)
 
     /// What every row reads, built once for each render of the body: a scan
-    /// of every binding for each row parsed about ten thousand chords, and a
-    /// read of the theme color for each row read the ghostty palette through
-    /// the C config a hundred times. Both slowed the pane to open.
+    /// of every binding for each row parsed about ten thousand chords, which
+    /// slowed the pane to open.
     private struct RowContext {
         /// The bindings that share each chord, keyed by
         /// `HotkeyRegistry.conflictKey`, in table order.
         let chords: [String: [(rowID: String, title: String)]]
-        let warning: Color
     }
 
     private func rowContext() -> RowContext {
-        RowContext(chords: bindingsByChord(), warning: MactermTheme.warning)
+        RowContext(chords: bindingsByChord())
     }
 
     /// The bindings — actions and custom palettes — that share each chord,
@@ -2238,7 +2209,7 @@ private struct KeymapSettings: View {
                 if !partners.isEmpty {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(context.warning)
+                        .foregroundStyle(.orange)
                 }
                 Spacer(minLength: 0)
 
@@ -2272,7 +2243,7 @@ private struct KeymapSettings: View {
             if !partners.isEmpty {
                 Text("Conflicts with \(partners.joined(separator: ", "))")
                     .font(.system(size: 11))
-                    .foregroundStyle(context.warning)
+                    .foregroundStyle(.secondary)
             }
 
             // A flagged chord the system would not give us. Said here rather
@@ -2280,9 +2251,14 @@ private struct KeymapSettings: View {
             // nothing looks broken until the user tries it from another app —
             // where the keystroke never reaches us at all.
             if let refusal = globalHotkeys.refusals[binding] {
-                Text(refusal.message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(context.warning)
+                Label {
+                    Text(refusal.message)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+                .font(.system(size: 11))
             }
         }
     }
@@ -2562,15 +2538,19 @@ private struct UpdatesSettings: View {
                     updater.updateChannel = UpdateChannel(rawValue: v) ?? .stable
                 }
 
+                // This row has no title, so the description is the label.
+                // `settingsDescription()` would show it in the title font.
+                // `.disabled` is on the button only: a Debug build never
+                // starts the updater, and the description stays true while a
+                // check runs, so it must not dim.
                 LabeledContent {
                     Button("Check for Updates Now") {
                         updater.checkForUpdates()
                     }
                     .disabled(!updater.canCheckForUpdates)
                 } label: {
-                    Text("Automatic updates")
-                    Text("Macterm checks for updates each day. It downloads an update automatically and installs it when you quit Macterm.")
-                        .settingsDescription()
+                    Text("Macterm checks for updates each day and downloads them automatically.")
+                        .settingsSecondaryText()
                 }
             } header: {
                 Text("Channel")
@@ -2578,6 +2558,7 @@ private struct UpdatesSettings: View {
 
             Section("Version") {
                 LabeledContent("Current version", value: Self.bundleVersionString)
+                Link("Release notes", destination: ReleaseNotes.current)
             }
         }
         .formStyle(.grouped)

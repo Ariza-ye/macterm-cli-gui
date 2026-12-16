@@ -154,19 +154,15 @@ struct SurfaceHibernationPolicyTests {
 
     @MainActor
     @Test
-    func hibernated_local_pane_receives_attention_from_local_server_event() {
-        let store = WorkspaceStore(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-hibernation-test-\(UUID().uuidString).json"))
-        let appState = AppState(workspaceStore: store)
-        let projectID = UUID()
-        let tab = TerminalTab(projectPath: "/tmp", projectID: projectID)
-        guard let pane = tab.splitRoot.allPanes().first else {
-            Issue.record("expected initial pane in tab")
-            return
-        }
-        appState.workspaces[projectID] = Workspace(id: projectID, tabs: [tab], activeTabID: tab.id)
+    func hibernated_local_pane_receives_attention_from_local_server_event() throws {
+        let appState = TestModel.appState()
+        let project = TestModel.project(appState)
+        let pane = try #require(appState.model.activeTab(of: project.id)?.focusedPane)
 
-        // Pane has no live view (equivalent to hibernated).
+        // 先建立再释放视图，避免把从未显示过的分屏误判为休眠。
+        defer { SurfaceRegistry.shared.destroySurfaces(of: pane) }
+        _ = SurfaceRegistry.shared.ensureView(of: pane)
+        #expect(SurfaceRegistry.shared.hibernate(pane, force: true))
         #expect(SurfaceRegistry.shared.view(of: pane) == nil)
         #expect(pane.attention == MactermProtocol.Attention(unseen: false, failed: false, bell: false))
 

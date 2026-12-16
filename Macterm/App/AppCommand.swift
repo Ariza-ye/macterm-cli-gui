@@ -26,6 +26,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
     case recentTab
     case moveTabUp
     case moveTabDown
+    case moveToProject
     case separateAllPanes
     case pinTab
     case unpinTab
@@ -53,21 +54,27 @@ enum AppCommand: String, CaseIterable, Identifiable {
     case capturePane
     case copyMode
     case readOnlyMode
+    case resetZoom
     case restartSession
     case explainOutput
     case autofillPassword
     case agentNewConversation
     case agentShowTerminal
     // Projects
-    case openProject
+    case newProject
     case newRemoteProject
     case renameProject
     case removeProject
-    case replaceProjectPathWithCurrentDir
+    case changeProjectDirectory
     case applyLayout
     case saveLayout
     case nextProject
     case previousProject
+    case newProjectInside
+    case moveProjectUp
+    case moveProjectDown
+    case moveProjectToProject
+    case moveOutOfProject
     // Window
     case toggleSidebar
     case toggleProjectMemory
@@ -77,7 +84,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
     case closeWindow
     case settings
     case reloadGhosttyConfig
-    case openMactermConfig
+    case openGhosttyConfig
     case toggleQuickTerminal
     case checkForUpdate
     case capturePaletteScreenshot
@@ -94,9 +101,33 @@ enum AppCommand: String, CaseIterable, Identifiable {
     var englishTitle: String { Self.englishTitles[self] ?? rawValue }
 
     /// What a search matches besides `title`: the English title, when the
-    /// shown title is a translation.
+    /// shown title is a translation, and the earlier English names of a
+    /// renamed command.
     var searchAliases: [String] {
-        englishTitle == title ? [] : [englishTitle]
+        (englishTitle == title ? [] : [englishTitle]) + formerTitles + otherNames
+    }
+
+    /// Other words a user may search for, in English. Change Project
+    /// Directory keeps the words of the old command that it replaced.
+    private var otherNames: [String] {
+        switch self {
+        case .changeProjectDirectory: ["set project folder", "set project path", "replace project path", "cwd"]
+        default: []
+        }
+    }
+
+    /// The English names that a command had before, so that a search for
+    /// them still finds it.
+    private var formerTitles: [String] {
+        switch self {
+        case .newProject: ["Open Project", "Add Project"]
+        case .removeProject: ["Remove Current Project"]
+        case .renameTab: ["Rename Current Tab"]
+        case .renameProject: ["Rename Current Project"]
+        case .moveToProject: ["Move to Project"]
+        case .openGhosttyConfig: ["Open Macterm Config"]
+        default: []
+        }
     }
 
     /// Resolved one time: the English text never changes while the app runs,
@@ -111,7 +142,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .newScratchTab: "New Scratch Tab"
         case .closePane: "Close Pane"
         case .closeTab: "Close Tab"
-        case .renameTab: "Rename Current Tab"
+        case .renameTab: "Rename Tab"
         case .nextTab: "Next Tab"
         case .previousTab: "Previous Tab"
         case .nextTabInProject: "Next Tab in Project"
@@ -145,22 +176,29 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .capturePane: "Capture Pane"
         case .copyMode: "Copy Mode"
         case .readOnlyMode: "Read-Only Mode"
+        case .resetZoom: "Reset Zoom"
         case .restartSession: "Restart Session"
         case .explainOutput: "Explain Output"
         case .autofillPassword: "Autofill Password"
         case .agentNewConversation: "New Conversation"
         case .agentShowTerminal: "Show Terminal"
         case .passwordManager: "Password Manager"
-        case .openProject: "Open Project"
+        case .newProject: "New Project"
         case .newRemoteProject: "New Remote Project"
-        case .renameProject: "Rename Current Project"
-        case .removeProject: "Remove Current Project"
-        case .replaceProjectPathWithCurrentDir: "Replace Project Path with Current Directory"
+        case .renameProject: "Rename Project"
+        case .removeProject: "Remove Project"
+        case .changeProjectDirectory: "Change Project Directory"
         case .files: "Files"
         case .applyLayout: "Apply Layout"
         case .saveLayout: "Save Layout"
         case .nextProject: "Next Project"
         case .previousProject: "Previous Project"
+        case .newProjectInside: "New Project Inside"
+        case .moveProjectUp: "Move Project Up"
+        case .moveProjectDown: "Move Project Down"
+        case .moveToProject: "Move Tab to Project"
+        case .moveProjectToProject: "Move into Project"
+        case .moveOutOfProject: "Move Out of Project"
         case .toggleSidebar: "Toggle Sidebar"
         case .toggleProjectMemory: "Toggle Project Insights"
         case .toggleToolbar: "Toggle Toolbar"
@@ -170,7 +208,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .toggleCommandPalette: "Command Palette"
         case .settings: "Settings"
         case .reloadGhosttyConfig: "Reload Ghostty Config"
-        case .openMactermConfig: "Open Macterm Config"
+        case .openGhosttyConfig: "Open Ghostty Config"
         case .toggleQuickTerminal: "Toggle Quick Terminal"
         case .checkForUpdate: "Check for Update"
         case .capturePaletteScreenshot: "Capture Palette"
@@ -194,6 +232,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
              .recentTab,
              .moveTabUp,
              .moveTabDown,
+             .moveToProject,
              .separateAllPanes,
              .pinTab,
              .unpinTab: .tabs
@@ -220,20 +259,26 @@ enum AppCommand: String, CaseIterable, Identifiable {
              .capturePane,
              .copyMode,
              .readOnlyMode,
+             .resetZoom,
              .restartSession,
              .explainOutput,
              .autofillPassword,
              .agentNewConversation,
              .agentShowTerminal: .panes
-        case .openProject,
+        case .newProject,
              .newRemoteProject,
              .renameProject,
              .removeProject,
-             .replaceProjectPathWithCurrentDir,
+             .changeProjectDirectory,
              .applyLayout,
              .saveLayout,
              .nextProject,
-             .previousProject: .projects
+             .previousProject,
+             .newProjectInside,
+             .moveProjectUp,
+             .moveProjectDown,
+             .moveProjectToProject,
+             .moveOutOfProject: .projects
         case .toggleSidebar,
              .toggleProjectMemory,
              .toggleToolbar,
@@ -242,7 +287,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
              .closeWindow: .window
         case .settings,
              .reloadGhosttyConfig,
-             .openMactermConfig,
+             .openGhosttyConfig,
              .toggleQuickTerminal,
              .checkForUpdate,
              .capturePaletteScreenshot: .other
@@ -286,7 +331,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .movePaneRight: .movePaneRight
         case .movePaneUp: .movePaneUp
         case .movePaneDown: .movePaneDown
-        case .openProject: .openProject
+        case .newProject: .openProject
         case .nextProject: .nextProject
         case .previousProject: .previousProject
         case .toggleSidebar: .toggleSidebar
@@ -297,14 +342,16 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .toggleCommandPalette: .toggleCommandPalette
         case .settings: .settings
         case .reloadGhosttyConfig: .reloadGhosttyConfig
-        case .openMactermConfig: .openMactermConfig
+        case .openGhosttyConfig: .openGhosttyConfig
         case .toggleQuickTerminal: .toggleQuickTerminal
         case .renameTab: .renameTab
         case .renameProject: .renameProject
+        case .changeProjectDirectory: .changeProjectDirectory
         case .copySessionID: .copySessionID
         case .capturePane: .capturePane
         case .copyMode: .copyMode
         case .readOnlyMode: .readOnlyMode
+        case .resetZoom: .resetZoom
         case .restartSession: .restartSession
         case .explainOutput: .explainOutput
         case .autofillPassword: .autofillPassword
@@ -315,10 +362,15 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .capturePaletteScreenshot: .capturePaletteScreenshot
         case .applyLayout: .applyLayout
         case .saveLayout: .saveLayout
+        case .newProjectInside: .newProjectInside
+        case .moveProjectUp: .moveProjectUp
+        case .moveProjectDown: .moveProjectDown
+        case .moveToProject: .moveToProject
+        case .moveProjectToProject: .moveProjectToProject
+        case .moveOutOfProject: .moveOutOfProject
+        case .removeProject: .removeProject
         case .newRemoteProject,
              .newDesktopWidget,
-             .removeProject,
-             .replaceProjectPathWithCurrentDir,
              .checkForUpdate: nil
         }
     }
@@ -330,8 +382,28 @@ enum AppCommand: String, CaseIterable, Identifiable {
         switch self {
         case .passwordManager: .passwords
         case .files: .files
+        case .newRemoteProject: .remoteHosts
+        case .newProject: .input(.newProject)
         default: nil
         }
+    }
+
+    /// The palette screen this command opens now: `paletteScope`, or a
+    /// screen about the nodes of the command target (Move to Project),
+    /// which needs the context to name it. nil when the command opens no
+    /// screen, or when it does not apply.
+    @MainActor
+    func paletteScope(in ctx: AppCommandContext) -> PaletteScopeID? {
+        let items: [SidebarItem]
+        switch self {
+        case .moveToProject: items = ctx.appState.moveToProjectTarget(store: ctx.projectStore)
+        case .moveProjectToProject: items = ctx.appState.moveProjectToProjectTarget(store: ctx.projectStore)
+        default: return paletteScope
+        }
+        // The screen keeps the selected rows, so that its pill counts them
+        // as the row's title does (`moveToProjectTitle`). The move itself
+        // takes the nodes that move (`AppState.moveNodes`).
+        return items.isEmpty ? nil : .moveToProject(items)
     }
 
     /// The raw value is an identifier, never shown: `title` is the label.

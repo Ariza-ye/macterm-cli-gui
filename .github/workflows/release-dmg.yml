@@ -91,10 +91,7 @@ jobs:
           found=false
           for repo in "$GITHUB_REPOSITORY" "macterm/macterm"; do
             rm -rf build/server
-            mkdir -p build/server
-            if gh release download "server-prebuilt" --repo "$repo" \
-                --dir build/server --pattern "macterm-$KEY-*" 2>/dev/null &&
-              scripts/build-server.sh verify build/server "$KEY"; then
+            if scripts/build-server.sh download "$repo" server-prebuilt "$KEY" build/server; then
               echo "Found verified prebuilt server $KEY in $repo"
               found=true
               break

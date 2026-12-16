@@ -309,11 +309,11 @@ struct AgentThemePalette {
     @MainActor
     static func terminal() -> AgentThemePalette {
         let fg = MactermTheme.nsFg
-        let accent = MactermTheme.nsAccent
-        let success = NSColor(MactermTheme.success)
-        let warning = NSColor(MactermTheme.warning)
-        let failure = NSColor(MactermTheme.failure)
-        let muted = MactermTheme.nsFgMuted
+        let accent = NSColor.controlAccentColor
+        let success = NSColor.systemGreen
+        let warning = NSColor.systemOrange
+        let failure = NSColor.systemRed
+        let muted = fg.withAlphaComponent(0.65)
         return AgentThemePalette(
             usesTerminalFallbackSurfaceCSS: true,
             nsBg: MactermTheme.nsConfiguredBg.withAlphaComponent(1),

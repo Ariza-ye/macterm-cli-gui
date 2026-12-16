@@ -8,13 +8,20 @@ final class RecordingPaneHost: PaneSessionHost, @unchecked Sendable {
         var screen = ""
         var exit: (code: UInt8?, signal: UInt8?)?
         var linkLost = 0
+        /// The session stopped: its endpoint had no connection to give.
+        var gone = 0
         var undelivered = Data()
         var resets = 0
         var foreground: MactermProtocol.Foreground?
+        /// The shell's pid of the last `state` message.
+        var shellPid: Int64?
         /// Each `lead` message, in order. A nil is an end of the channel.
         var leads: [Bool?] = []
         /// Each set of attention flags, in order.
         var attention: [MactermProtocol.Attention] = []
+        /// Each set of program status records, in order.
+        var programStatus: [[MactermProtocol.ProgramRecord]] = []
+        var progress: [MactermProtocol.Progress?] = []
         /// The bytes of each snapshot that was drawn, in order.
         var snapshots: [String] = []
     }
@@ -23,13 +30,13 @@ final class RecordingPaneHost: PaneSessionHost, @unchecked Sendable {
     private var state = State()
     private var grid: PaneGrid
     private var inSnapshot = false
-    /// Runs once, at the first `lead` of true: a pane that moves from the
+    /// The grid of every read after the first: a pane that moves from the
     /// incubator into its tile after the attach.
-    private var onFirstLead: (@Sendable () -> Void)?
+    private var laterGrid: PaneGrid?
 
-    init(grid: PaneGrid = PaneGrid(cols: 80, rows: 24), onFirstLead: (@Sendable () -> Void)? = nil) {
+    init(grid: PaneGrid = PaneGrid(cols: 80, rows: 24), afterFirstRead laterGrid: PaneGrid? = nil) {
         self.grid = grid
-        self.onFirstLead = onFirstLead
+        self.laterGrid = laterGrid
     }
 
     func setGrid(_ new: PaneGrid) {
@@ -71,7 +78,12 @@ final class RecordingPaneHost: PaneSessionHost, @unchecked Sendable {
     func paneGrid() -> PaneGrid {
         lock.lock()
         defer { lock.unlock() }
-        return grid
+        let now = grid
+        if let laterGrid {
+            grid = laterGrid
+            self.laterGrid = nil
+        }
+        return now
     }
 
     func paneSnapshot(started: Bool) {
@@ -88,18 +100,33 @@ final class RecordingPaneHost: PaneSessionHost, @unchecked Sendable {
         lock.unlock()
     }
 
+    func paneProgramStatus(_ records: [MactermProtocol.ProgramRecord]) {
+        lock.lock()
+        state.programStatus.append(records)
+        lock.unlock()
+    }
+
+    func paneProgress(_ progress: MactermProtocol.Progress?) {
+        lock.lock()
+        state.progress.append(progress)
+        lock.unlock()
+    }
+
     func paneLead(_ leader: Bool?) {
         lock.lock()
         state.leads.append(leader)
-        let hook = leader == true ? onFirstLead : nil
-        if hook != nil { onFirstLead = nil }
         lock.unlock()
-        hook?()
     }
 
     func paneForeground(_ foreground: MactermProtocol.Foreground) {
         lock.lock()
         state.foreground = foreground
+        lock.unlock()
+    }
+
+    func paneState(_ state: MactermProtocol.State) {
+        lock.lock()
+        self.state.shellPid = state.shellPid
         lock.unlock()
     }
 
@@ -121,5 +148,9 @@ final class RecordingPaneHost: PaneSessionHost, @unchecked Sendable {
         lock.unlock()
     }
 
-    func paneGone() {}
+    func paneGone() {
+        lock.lock()
+        state.gone += 1
+        lock.unlock()
+    }
 }

@@ -1,16 +1,16 @@
-import Foundation
+import SwiftUI
 
 /// A project's optional color tag, drawn as a tint on the sidebar icons of
 /// the project and of each of its tabs — and nowhere else, so a row with no
 /// icon shows no tag.
 ///
-/// Fixed system colors, not the ghostty palette — the same exception
-/// `AgentIcon.brandColor` takes. Deriving them from the user's theme was tried
+/// Fixed system colors, not the ghostty palette: an identity color is the
+/// same in every theme (root `AGENTS.md`, UI principles). Deriving them from the user's theme was tried
 /// and is a trap: a theme puts any color in any ANSI slot (Rose Pine's "cyan"
 /// is a rosy beige), and Rose Pine aliases its bright slots onto its base ones
 /// (`9 == 1`, `13 == 5`), collapsing eight tags into six identical-looking.
 ///
-/// `rawValue` is what `projects.json` stores, so renaming a case migrates
+/// `rawValue` is what the model stores (`color`), so renaming a case migrates
 /// stored data. An unknown value reads as untagged, never as a wrong color.
 enum ProjectColor: String, CaseIterable, Codable {
     case red
@@ -33,6 +33,20 @@ enum ProjectColor: String, CaseIterable, Codable {
         case .blue: String(localized: "Blue", comment: "Project color tag")
         case .purple: String(localized: "Purple", comment: "Project color tag")
         case .pink: String(localized: "Pink", comment: "Project color tag")
+        }
+    }
+
+    /// The system color of the tag.
+    var color: Color {
+        switch self {
+        case .red: .red
+        case .orange: .orange
+        case .yellow: .yellow
+        case .green: .green
+        case .cyan: .cyan
+        case .blue: .blue
+        case .purple: .purple
+        case .pink: .pink
         }
     }
 }

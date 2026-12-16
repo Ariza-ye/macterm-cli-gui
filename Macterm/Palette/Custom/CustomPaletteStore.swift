@@ -38,6 +38,18 @@ final class CustomPaletteStore {
         /// card of the extension have one glyph. The `icon:` of a palette
         /// file is not used.
         var extensionIcon: PaletteIcon = .symbol(MactermExtension.defaultIcon)
+        /// The icon files of its extension, which its nodes, items and
+        /// listing rows can name.
+        var iconFiles: ExtensionIconFiles = .none
+
+        /// The icons of the palette that draw no glyph
+        /// (`CustomPalette.iconProblems(in:)`).
+        var iconProblems: [String] { palette?.iconProblems(in: iconFiles) ?? [] }
+
+        /// What a row draws for an `icon:` value (`ExtensionIconFiles.icon`).
+        func icon(_ name: String?) -> PaletteIcon? {
+            name.flatMap(iconFiles.icon)
+        }
 
         var palette: CustomPalette? { try? result.get() }
         var failure: CustomPaletteError? {
@@ -74,7 +86,8 @@ final class CustomPaletteStore {
         /// Its files on disk, by path, as Git blob SHAs (`ExtensionSource.files(in:)`).
         let files: [String: String]
         /// What's wrong with it, if anything: its manifest, the first of its
-        /// palettes that doesn't read, no palette at all, or its icon file.
+        /// palettes that doesn't read, no palette at all, its icon, or the
+        /// first icon of a palette that draws no glyph.
         let problem: String?
         /// What the extension adds to Macterm, one name for each feature, for
         /// example "Kubernetes palette". Today the features are its palettes.
@@ -166,7 +179,11 @@ final class CustomPaletteStore {
                 iconFiles.append(url)
                 return try? Data(contentsOf: url)
             }
-            let palettes = Self.extensionEntries(id: id, folder: folder, icon: icon)
+            let files = ExtensionSource.files(in: folder)
+            let paletteIcons = ExtensionIconFiles(paths: Self.pngPaths(in: folder)) { path in
+                try? Data(contentsOf: folder.appendingPathComponent(path))
+            }
+            let palettes = Self.extensionEntries(id: id, folder: folder, icon: icon, iconFiles: paletteIcons)
             extensionEntries += palettes
             let problem: String? = if case let .failure(error) = manifest {
                 error.localizedDescription
@@ -174,10 +191,16 @@ final class CustomPaletteStore {
                 "\(MactermExtension.palettesFolder)/\(broken.fileURL.lastPathComponent): \(failure.localizedDescription)"
             } else if palettes.isEmpty {
                 "no palettes in \(MactermExtension.palettesFolder)/"
+            } else if let iconProblem {
+                "\(MactermExtension.manifestName): \(iconProblem)"
+            } else if let panelProblem = try? manifest.get().panelProblem(palettes: Self.byStem(palettes)) {
+                panelProblem
             } else {
-                iconProblem.map { "\(MactermExtension.manifestName): \($0)" }
+                palettes.lazy.compactMap { palette in
+                    palette.iconProblems.first
+                        .map { "\(MactermExtension.palettesFolder)/\(palette.fileURL.lastPathComponent): \($0)" }
+                }.first
             }
-            let files = ExtensionSource.files(in: folder)
             return InstalledExtension(
                 id: id,
                 folder: folder,
@@ -226,6 +249,15 @@ final class CustomPaletteStore {
         }
     }
 
+    /// The palettes of one extension by file stem, the name that a panel
+    /// gives (`ExtensionManifest.Panel.palette`).
+    private static func byStem(_ entries: [Entry]) -> [String: CustomPalette] {
+        Dictionary(
+            entries.compactMap { entry in entry.palette.map { (MactermExtension.paletteStem(path: entry.fileURL.path), $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
     /// An installed extension's `extension.yaml`, or why it didn't read.
     private static func manifest(in folder: URL) -> Result<ExtensionManifest, CustomPaletteError> {
         let text = (try? String(contentsOf: folder.appendingPathComponent(MactermExtension.manifestName), encoding: .utf8)) ?? ""
@@ -239,8 +271,13 @@ final class CustomPaletteStore {
     }
 
     /// An installed extension's palettes, each read like a palette file,
-    /// each with the icon of the extension.
-    private static func extensionEntries(id extensionID: String, folder: URL, icon: PaletteIcon) -> [Entry] {
+    /// each with the icon of the extension and its icon files.
+    private static func extensionEntries(
+        id extensionID: String,
+        folder: URL,
+        icon: PaletteIcon,
+        iconFiles: ExtensionIconFiles
+    ) -> [Entry] {
         let palettesFolder = folder.appendingPathComponent(MactermExtension.palettesFolder, isDirectory: true)
         var seen = Set<String>()
         return paletteFiles(in: palettesFolder).map { url in
@@ -258,6 +295,7 @@ final class CustomPaletteStore {
             entry.extensionID = extensionID
             entry.extensionDirectory = folder
             entry.extensionIcon = icon
+            entry.iconFiles = iconFiles
             return entry
         }
     }
@@ -304,6 +342,24 @@ final class CustomPaletteStore {
     private static func modificationDate(_ url: URL) -> Date {
         (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate ?? .distantPast
+    }
+
+    /// The paths of the PNGs in an extension's folder, a link to a file
+    /// (from a dotfiles manager) too. `ExtensionSource.files(in:)` skips a
+    /// link, because Install never writes one.
+    private static func pngPaths(in folder: URL) -> [String] {
+        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let enumerator = FileManager.default.enumerator(
+            at: folder.resolvingSymlinksInPath(),
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        var paths: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            let path = String(url.standardizedFileURL.path.dropFirst(root.count))
+            if MactermExtension.isIconFile(path) { paths.append(path) }
+        }
+        return paths
     }
 
     private static func iconKey(_ url: URL) -> String {

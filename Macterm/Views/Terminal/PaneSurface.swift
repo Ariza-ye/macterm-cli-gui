@@ -27,9 +27,9 @@ final class PaneSurface: Identifiable {
     var windowID: UUID? { host.windowID }
 
     let searchState = TerminalSearchState()
-    /// What the copy-mode pill says (`Copy Mode`, `Select Mode`), nil while the
-    /// mode is off. The view's `CopyModeController` owns the mode and reports
-    /// it here. Live UI state only — never persisted.
+    /// What the copy-mode pill says (`CopyModeKeymap.label(for:)`), nil
+    /// while the mode is off. The view's `CopyModeController` owns the mode
+    /// and reports it here. Live UI state only — never persisted.
     var copyModeLabel: String?
     /// The surface is read-only (ghostty's `toggle_readonly`): libghostty sends
     /// no input to the pty. Drives the Read-Only pill. A new surface starts
@@ -87,11 +87,6 @@ final class PaneSurface: Identifiable {
         self.host = host
     }
 
-    /// Whether this surface's runtime callbacks feed the pane: the first
-    /// surface of the pane. Every surface parses the same output, so only one
-    /// may count titles, runs, bells and notifications.
-    var isFeed: Bool { SurfaceRegistry.shared.isFeed(self) }
-
     /// The live terminal NSView. Created lazily the first time it's requested,
     /// destroyed explicitly with the pane or when its window goes. Owning the
     /// view here (not in a cache or inside SwiftUI) keeps the underlying
@@ -128,8 +123,11 @@ final class PaneSurface: Identifiable {
         view.owningSurface = self
         _nsView = view
         connectUICallbacks(view)
-        pane.connectViewCallbacks(view, isFeed: isFeed)
-        MactermPaneEntity.annotate(view, for: pane)
+        pane.connectViewCallbacks(view)
+        // The quick terminal's and the widgets' panes are in projects that
+        // no window selects: the pane entities do not name them.
+        let addressable = NotificationHandler.shared.appState?.model.project(pane.projectID)?.isSelectable ?? true
+        MactermPaneEntity.annotate(view, for: pane, addressable: addressable)
         return view
     }
 
@@ -270,22 +268,15 @@ final class PaneSurface: Identifiable {
         view.onSearchSelected = nil
         view.onFocus = nil
         view.onInteraction = nil
-        view.onCommandSubmitted = nil
+        view.onModifierKeys = nil
         view.onSplitRequest = nil
         view.onOpenLink = nil
         view.onDesktopNotification = nil
         view.onCommandFinished = nil
-        view.onProgressStarted = nil
-        view.onProgressFinished = nil
-        view.onRunEnded = nil
         view.onTerminalRender = nil
         view.onBackgroundColorChange = nil
         view.onAdaptiveBackgroundChange = nil
         view.onOutputActivity = nil
-        view.onSnapshotMark = nil
-        view.onRemoteForeground = nil
-        view.onRemoteTtyMode = nil
-        view.onAttention = nil
         view.onScrollbarUpdate = nil
         view.onLinkHover = nil
         view.onReadOnlyChange = nil
@@ -412,11 +403,17 @@ final class SurfaceRegistry {
     }
 
     /// The surface for the callers with no host in hand (the CLI, intents,
-    /// persistence and previews): the one in the key window, else one in a
-    /// visible window, else the first that has a view, else the first.
+    /// persistence and previews): the one that runs the pane's plain ssh
+    /// shell, because only it has the shell's screen and keys
+    /// (`Pane.plainShellSurfaceID`); else the one in the key window, else
+    /// one in a visible window, else the first that has a view, else the
+    /// first.
     func preferredSurface(of pane: Pane) -> PaneSurface {
         let all = surfaces(of: pane)
         let live = all.filter { $0.nsView != nil }
+        if let owner = pane.plainShellSurfaceID, let surface = all.first(where: { $0.id == owner }) {
+            return surface
+        }
         return live.first { $0.nsView?.window?.isKeyWindow == true }
             ?? live.first { $0.nsView?.window?.isVisible == true }
             ?? live.first
@@ -439,11 +436,6 @@ final class SurfaceRegistry {
         preferredSurface(of: pane).ensureScrollView()
     }
 
-    /// Whether `surface` is its pane's feed.
-    func isFeed(_ surface: PaneSurface) -> Bool {
-        entries[surface.pane.id]?.surfaces.first === surface
-    }
-
     /// A new libghostty view for one of the pane's surfaces.
     func makeView(for pane: Pane) -> GhosttyTerminalNSView {
         _ = surfaces(of: pane)
@@ -456,7 +448,7 @@ final class SurfaceRegistry {
         // Our value wins over a layout-declared duplicate: this is identity,
         // not configuration.
         var mergedEnv = pane.env ?? [:]
-        mergedEnv[ControlProtocol.sessionEnvVar] = pane.sessionName
+        mergedEnv["MACTERM_SESSION"] = pane.sessionName
         let view = GhosttyTerminalNSView(
             paneID: pane.id,
             workingDirectory: pane.projectPath,
@@ -488,8 +480,7 @@ final class SurfaceRegistry {
 
     /// Destroy and drop one surface while another remains. A client that goes
     /// ends only its own channel: the session is the pane's, never the
-    /// surface's. When the first surface goes, the next one becomes the feed
-    /// and takes over the runtime callbacks.
+    /// surface's.
     func retire(_ surface: PaneSurface) {
         let pane = surface.pane
         guard var all = entries[pane.id]?.surfaces, all.count > 1,
@@ -498,11 +489,6 @@ final class SurfaceRegistry {
         surface.captureClosingSnapshot()
         all.remove(at: index)
         entries[pane.id]?.surfaces = all
-        if index == 0 {
-            // The old feed may have gone between the two snapshot marks.
-            pane.receiveRemoteSnapshot(started: false)
-            if let view = all[0].nsView { pane.connectViewCallbacks(view, isFeed: true) }
-        }
         // Deferred: a retire can come from inside a SwiftUI update while the
         // view is still in a hierarchy.
         DispatchQueue.main.async { surface.destroy() }
@@ -552,6 +538,7 @@ final class SurfaceRegistry {
         let liveViews = entry.surfaces.compactMap(\.nsView)
         guard !liveViews.isEmpty else { return false }
         if !force {
+            guard !entry.surfaces.contains(where: { $0.isReadOnly || $0.copyModeLabel != nil }) else { return false }
             for view in liveViews {
                 guard view.canHibernateSurface else { return false }
                 if let window = view.window, !(window is SurfaceIncubatorWindow), window.isVisible, !view.hiddenInLayout {
@@ -605,9 +592,10 @@ final class SurfaceRegistry {
 
 extension Pane {
     /// Whether closing this pane must be confirmed first because a foreground
-    /// program is running. This is the single signal every busy-close guard
-    /// reads (pane/tab close, project removal, the CLI's `busy` error,
-    /// the quit dialog rows).
+    /// program is running. Every busy-close guard reads it, through
+    /// `AppState.judgeClose` for a pane in a project. For a plain shell (a
+    /// host with no server) under `confirm-close-surface = true`,
+    /// `judgeClose` asks the host first, and the host's answer replaces it.
     ///
     /// The verdict itself is `ForegroundPolicy.needsConfirmClose` — a pure
     /// function over the pane's sample, so the local/remote asymmetry lives
@@ -619,8 +607,8 @@ extension Pane {
             sample: foregroundSample,
             executionState: executionState,
             isRemote: isRemote,
-            hasSurface: view != nil,
-            surfaceBusy: view?.needsConfirmQuit() == true
+            confirmClose: GhosttyApp.shared.confirmCloseSurface,
+            surfaceBusy: view.map { view in { view.needsConfirmQuit() } }
         )
     }
 

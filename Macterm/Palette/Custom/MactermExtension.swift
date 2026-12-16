@@ -39,9 +39,9 @@ enum MactermExtension {
     /// later. One exact size makes every bundled icon look the same.
     static let iconPixelSize = 128
 
-    /// Whether the `icon` of a manifest names a file in the extension's
-    /// folder and not an SF Symbol: the value ends in `.png`. No SF Symbol
-    /// name does.
+    /// Whether an `icon` names a file in the extension's folder and not an
+    /// SF Symbol: the value ends in `.png`. No SF Symbol name does. The same
+    /// rule holds for the manifest and for the icons of a palette.
     static func isIconFile(_ icon: String) -> Bool {
         (icon as NSString).pathExtension.lowercased() == "png"
     }
@@ -54,17 +54,29 @@ enum MactermExtension {
     }
 
     /// What an extension shows as its icon: its SF Symbol, its icon file, or
-    /// the default. `file` reads a file of the extension by its path. An
-    /// icon file that is missing or not a PNG of exactly `iconPixelSize`
-    /// gives the default icon and the reason.
+    /// the default. `file` reads a file of the extension by its path. A
+    /// name that is not an SF Symbol on this Mac, and an icon file that is
+    /// missing or not a PNG of exactly `iconPixelSize`, give the default icon
+    /// and the reason.
     static func icon(of manifest: ExtensionManifest?, file: (String) -> Data?) -> (icon: PaletteIcon, problem: String?) {
         guard let name = manifest?.icon else { return (.symbol(defaultIcon), nil) }
-        guard isIconFile(name) else { return (.symbol(name), nil) }
-        guard let data = file(name) else { return (.symbol(defaultIcon), "icon: no file \(name)") }
-        guard let size = pngSize(data), size.width == iconPixelSize, size.height == iconPixelSize else {
-            return (.symbol(defaultIcon), "icon: \(name) is not a PNG of \(iconPixelSize)×\(iconPixelSize) pixels")
+        guard isIconFile(name) else {
+            if let problem = SFSymbolNames.problem(name) { return (.symbol(defaultIcon), problem) }
+            return (.symbol(name), nil)
         }
+        guard let data = file(name) else { return (.symbol(defaultIcon), "icon: no file \(name)") }
+        if let problem = iconFileProblem(name, data: data) { return (.symbol(defaultIcon), problem) }
         return (.image(data), nil)
+    }
+
+    /// Why the bytes of an icon file can't be drawn: they are not a PNG of
+    /// exactly `iconPixelSize`. One rule for the icon of a manifest and the
+    /// icons of a palette (`ExtensionIconFiles`).
+    static func iconFileProblem(_ name: String, data: Data) -> String? {
+        guard let size = pngSize(data), size.width == iconPixelSize, size.height == iconPixelSize else {
+            return "icon: \(name) is not a PNG of \(iconPixelSize)×\(iconPixelSize) pixels"
+        }
+        return nil
     }
 
     /// Where an extension keeps its screenshots, and what they must be: PNGs
@@ -152,7 +164,13 @@ enum MactermExtension {
     /// every lookup: `<extension>/<file stem>`, so the palettes of two
     /// extensions never share an id.
     static func paletteID(extensionID id: String, path: String) -> String {
-        "\(id)/\(((path as NSString).lastPathComponent as NSString).deletingPathExtension)"
+        "\(id)/\(paletteStem(path: path))"
+    }
+
+    /// The name of a palette in its extension: its file name with no
+    /// extension. A palette's id ends in it, and a panel names a palette by it.
+    static func paletteStem(path: String) -> String {
+        ((path as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
     /// A README's first paragraph, for the gallery: the first block of text
@@ -219,6 +237,53 @@ struct ExtensionSource: Codable, Equatable {
     }
 }
 
+/// The icon files of an extension: each PNG in its folder that is not a
+/// screenshot, read when the store loads the extension. A node, an item or
+/// a listing row of a palette names one by its path in the folder, the rule
+/// of the manifest's `icon` (`MactermExtension.icon(of:file:)`). A listing
+/// row resolves its `icon:` path for each row, so a row picks its image by
+/// its data. A view never reads a file.
+struct ExtensionIconFiles: Equatable {
+    /// The PNGs of exactly `MactermExtension.iconPixelSize`, by path.
+    private(set) var images: [String: Data] = [:]
+    /// Each other PNG, by path: why it can't be drawn.
+    private(set) var problems: [String: String] = [:]
+
+    static let none = ExtensionIconFiles()
+
+    init() {}
+
+    /// `read` gives the bytes of a file by its path in the folder.
+    init(paths: some Sequence<String>, read: (String) -> Data?) {
+        for path in paths where MactermExtension.isIconFile(path) && !MactermExtension.isScreenshot(path) {
+            guard let data = read(path) else { continue }
+            if let problem = MactermExtension.iconFileProblem(path, data: data) {
+                problems[path] = problem
+            } else {
+                images[path] = data
+            }
+        }
+    }
+
+    /// What a palette draws for an `icon:` value: an SF Symbol, an icon
+    /// file, or nothing for a file that the extension has no good copy of.
+    /// A wrong glyph is worse than none, so a missing file gets no stand-in.
+    func icon(_ name: String) -> PaletteIcon? {
+        guard MactermExtension.isIconFile(name) else { return .symbol(name) }
+        return images[name].map(PaletteIcon.image)
+    }
+
+    /// Why an `icon:` value draws no glyph: a name that is not an SF Symbol
+    /// on this Mac, or a file that is outside the folder, missing, or not a
+    /// PNG of `MactermExtension.iconPixelSize`.
+    func problem(_ name: String) -> String? {
+        guard MactermExtension.isIconFile(name) else { return SFSymbolNames.problem(name) }
+        guard MactermExtension.isIconPath(name) else { return "icon: \(name) is not a path inside the extension folder" }
+        if images[name] != nil { return nil }
+        return problems[name] ?? "icon: no file \(name)"
+    }
+}
+
 /// `extension.yaml`: the extension as a whole, as opposed to its
 /// capabilities — what the gallery shows (name, description, icon) and who
 /// maintains it, by GitHub username. The icon is an SF Symbol name, or the
@@ -232,12 +297,68 @@ struct ExtensionManifest: Codable, Equatable {
     /// that you write for yourself. `CustomPaletteFileTests` requires it for
     /// each extension in the repository.
     var authors: [String]
+    /// The panels of the extension (design 017): each one shows the rows of
+    /// one listing node of one of its palettes. `parse` checks each entry
+    /// alone. `panelProblem(palettes:)` checks it against the palettes.
+    var panels: [Panel]
 
-    init(name: String, description: String, icon: String? = nil, authors: [String] = []) {
+    /// One entry of `panels:`. `palette` is the stem of a file in
+    /// `palettes/`, `node` a node of it with a `list:` (the palette's root
+    /// when absent), and `every` how often the rows run again. `place` is
+    /// where it can show (both places when absent), `size` the size that
+    /// it gets on the project screen when Macterm adds it (design 018), and
+    /// `template` how it draws the rows (a list when absent).
+    struct Panel: Codable, Equatable {
+        var name: String
+        var palette: String
+        var node: String?
+        var every: String?
+        var place: String?
+        var size: String?
+        var template: String?
+
+        static let keys: Set<String> = ["name", "palette", "node", "every", "place", "size", "template"]
+
+        /// `place:`: both places when absent. `parse` refused any other value.
+        var places: Set<PanelPlace> {
+            place.flatMap(PanelPlace.init(rawValue:)).map { [$0] } ?? Set(PanelPlace.allCases)
+        }
+
+        /// `size:`: medium when absent. `parse` refused any other value.
+        var panelSize: PanelSize {
+            size.flatMap(PanelSize.init(rawValue:)) ?? .medium
+        }
+
+        /// `template:`: a list when absent. `parse` refused any other value.
+        var panelTemplate: PanelTemplate {
+            template.flatMap(PanelTemplate.init(rawValue:)) ?? .list
+        }
+
+        /// When a panel runs again with no `every:`, in seconds.
+        static let defaultInterval: TimeInterval = 60
+        /// The shortest `every:`: the interval at which Project Insights
+        /// reads git.
+        static let shortestInterval: TimeInterval = 15
+
+        /// `every:` in seconds: the default when absent. `parse` refused
+        /// any other value than a whole number of `s` or `m`.
+        var interval: TimeInterval {
+            every.flatMap(Self.seconds(of:)) ?? Self.defaultInterval
+        }
+
+        /// A duration as `<n>s` or `<n>m`; nil for any other text.
+        static func seconds(of text: String) -> TimeInterval? {
+            guard let match = text.wholeMatch(of: #/([0-9]+)(s|m)/#), let count = Int(match.output.1) else { return nil }
+            return TimeInterval(count) * (match.output.2 == "m" ? 60 : 1)
+        }
+    }
+
+    init(name: String, description: String, icon: String? = nil, authors: [String] = [], panels: [Panel] = []) {
         self.name = name
         self.description = description
         self.icon = icon
         self.authors = authors
+        self.panels = panels
     }
 
     init(from decoder: Decoder) throws {
@@ -246,9 +367,10 @@ struct ExtensionManifest: Codable, Equatable {
         description = try container.decode(String.self, forKey: .description)
         icon = try container.decodeIfPresent(String.self, forKey: .icon)
         authors = try container.decodeIfPresent([String].self, forKey: .authors) ?? []
+        panels = try container.decodeIfPresent([Panel].self, forKey: .panels) ?? []
     }
 
-    static let keys: Set<String> = ["name", "description", "icon", "authors"]
+    static let keys: Set<String> = ["name", "description", "icon", "authors", "panels"]
 
     static func parse(yaml: String) throws -> ExtensionManifest {
         let manifest: ExtensionManifest
@@ -257,12 +379,18 @@ struct ExtensionManifest: Codable, Equatable {
         } catch {
             throw CustomPaletteError.parse(underlying: error)
         }
-        if let root = (try? Yams.load(yaml: yaml, Resolver.basic.appending(.merge))) as? [String: Any],
-           let stray = root.keys.filter({ !keys.contains($0) && $0 != "<<" }).min()
-        {
-            throw CustomPaletteError.invalid("\(MactermExtension.manifestName): \(stray): no such key")
-        }
         let file = MactermExtension.manifestName
+        if let root = (try? Yams.load(yaml: yaml, Resolver.basic.appending(.merge))) as? [String: Any] {
+            if let stray = root.keys.filter({ !keys.contains($0) && $0 != "<<" }).min() {
+                throw CustomPaletteError.invalid("\(file): \(stray): no such key")
+            }
+            for (index, value) in (root["panels"] as? [Any] ?? []).enumerated() {
+                guard let panel = value as? [String: Any],
+                      let stray = panel.keys.filter({ !Panel.keys.contains($0) && $0 != "<<" }).min()
+                else { continue }
+                throw CustomPaletteError.invalid("\(file): panels[\(index)]: \(stray): no such key")
+            }
+        }
         if manifest.name.trimmingCharacters(in: .whitespaces).isEmpty { throw CustomPaletteError.invalid("\(file): name: is empty") }
         if manifest.description.trimmingCharacters(in: .whitespaces).isEmpty {
             throw CustomPaletteError.invalid("\(file): description: is empty")
@@ -273,7 +401,55 @@ struct ExtensionManifest: Codable, Equatable {
         for author in manifest.authors where !isGitHubUsername(author) {
             throw CustomPaletteError.invalid("\(file): authors: \(author) is not a GitHub username")
         }
+        for (index, panel) in manifest.panels.enumerated() {
+            let place = "\(file): panels[\(index)]"
+            if panel.name.trimmingCharacters(in: .whitespaces).isEmpty { throw CustomPaletteError.invalid("\(place): name: is empty") }
+            // The name is part of the panel's id (`ExtensionPanel.id`).
+            if let first = manifest.panels.firstIndex(where: { $0.name == panel.name }), first < index {
+                throw CustomPaletteError.invalid("\(place): name: \(panel.name) is also the name of panels[\(first)]")
+            }
+            if let value = panel.place, PanelPlace(rawValue: value) == nil {
+                throw CustomPaletteError.invalid("\(place): place: must be screen or insights")
+            }
+            if let value = panel.size, PanelSize(rawValue: value).map(PanelSize.extensionSizes.contains) != true {
+                throw CustomPaletteError.invalid("\(place): size: must be small, medium or large")
+            }
+            if let value = panel.template, PanelTemplate(rawValue: value) == nil {
+                throw CustomPaletteError.invalid("\(place): template: must be list or stats")
+            }
+            if let every = panel.every {
+                guard let seconds = Panel.seconds(of: every) else {
+                    throw CustomPaletteError.invalid("\(place): every: \(every) is not a time such as 60s or 5m")
+                }
+                if seconds < Panel.shortestInterval {
+                    throw CustomPaletteError.invalid("\(place): every: \(every) is shorter than \(Int(Panel.shortestInterval))s")
+                }
+            }
+        }
         return manifest
+    }
+
+    /// The first panel that does not point at a listing node of this
+    /// extension, or a stats panel whose node gives no number (no
+    /// `detail:`). `palettes` are its palettes by file stem. The callers ask
+    /// only when every palette read, because a palette that did not read is
+    /// the problem of its own file.
+    func panelProblem(palettes: [String: CustomPalette]) -> String? {
+        for (index, panel) in panels.enumerated() {
+            let place = "\(MactermExtension.manifestName): panels[\(index)]"
+            guard let palette = palettes[panel.palette] else {
+                return "\(place): no palette \"\(panel.palette)\" in this extension"
+            }
+            let name = panel.node ?? palette.root
+            guard let node = palette.nodes[name] else {
+                return "\(place): node \"\(name)\" is not in palette \"\(panel.palette)\""
+            }
+            guard let listing = node.listing else { return "\(place): node \"\(name)\" has no list:" }
+            if panel.panelTemplate == .stats, listing.detail == nil {
+                return "\(place): node \"\(name)\" has no detail: for the number of a stat"
+            }
+        }
+        return nil
     }
 
     /// GitHub's rule: letters, digits and single hyphens, not at either end,

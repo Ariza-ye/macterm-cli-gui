@@ -13,9 +13,10 @@ app used:
 
   v1         `zmx attach <s> <command>` on a pty: a v1 session daemon and an
              attach client for each pane.
-  v2         a channel on one connection to the server's socket
-             (LocalSessions, PaneSession): the session is made with
-             `session.create`, and the app reads the channel itself.
+  v2         a connection of its own to the session's socket
+             (SessionSockets, PaneSession): the server makes the session
+             with `session.create`, and the app reads the session's socket
+             itself. The server carries no byte of a local pane.
 
 Arms:
 
@@ -24,7 +25,7 @@ Arms:
   ssh        `ssh -tt <host> /bin/cat`. The floor for a remote pane.
   remote-v1  `ssh -tt <host> zmx attach <s> /bin/cat`: a remote pane of v1,
              one ssh login for each pane.
-  remote-v2  a channel of `ssh -S <master> <host> zmx proxy`: every pane of
+  remote-v2  a channel of `ssh -S <master> <host> zmx _internal proxy`: every pane of
              the host on one stream over the host's one ssh connection
              (RemoteServers.Link, relay.zig).
 
@@ -40,7 +41,7 @@ of the flood until its prompt shows. These are what the relay's skip-ahead
 Reattach: fill a session with --reattach-lines lines of 200 columns, detach,
 then time a new client until the echo of a marker line that is sent after the
 client attaches. The echo comes after the replay. v1 starts an attach client;
-v2 opens a channel.
+v2 connects to the session's socket.
 Idle (macOS): open --idle-panes panes of /bin/cat in each layer, then read the
 phys_footprint and the interrupt wakeups of the session side (v1: the daemons; v2: the
 server and the sessions) and of the clients (v1: the attach clients; v2: none,
@@ -211,7 +212,7 @@ class RelayStream(RelayClient):
     with these changes for a benchmark: each channel keeps only the tail of
     its output, so a flood costs no memory, and every wait has a monotonic
     deadline. With `argv`, the stream is the stdio of that command (`ssh …
-    zmx proxy`); with `path`, it is a connection to the server's socket, as
+    zmx _internal proxy`); with `path`, it is a connection to the server's socket, as
     the app's own to the local server."""
 
     TAIL = 64 * 1024
@@ -432,8 +433,24 @@ class PtyPane:
         self.program.close()
 
 
+class SessionStream(RelayStream):
+    """A local v2 pane as the app opens it (SessionSockets): a connection of
+    its own to the session's socket. The session speaks the frames of the
+    relay, with the pane on channel 1 and no requests."""
+
+    PANE = 1
+
+    def open(self, session):
+        self.pane(self.PANE, "attach", cols=COLUMNS, rows=ROWS)
+        return self.PANE
+
+    def close_channel(self, channel):
+        self.close()
+
+
 class ChannelPane:
-    """A v2 pane: a channel on the app's stream to a server."""
+    """A v2 pane: a channel on the app's stream to a server, or a local
+    pane's connection to its session (SessionStream)."""
 
     def __init__(self, stream, channel):
         self.stream = stream
@@ -543,12 +560,12 @@ class Bench:
         self.master = None
 
     def relay(self):
-        """A stream of `zmx proxy` on the host, over the host's connection.
+        """A stream of `zmx _internal proxy` on the host, over the host's connection.
         Its first one starts the host's server."""
         stream = RelayStream(
             ["ssh", "-S", self.control_path, "-o", "BatchMode=yes",
              "-o", "ProxyCommand=/usr/bin/false", self.args.ssh_host,
-             self.remote_zmx(self.args.zmx, "proxy")]
+             self.remote_zmx(self.args.zmx, "_internal", "proxy")]
         )
         stream.wait(lambda: stream.control, 30, "the server's hello")
         return stream
@@ -563,11 +580,17 @@ class Bench:
         """The app's stream to the local server: it starts the server, then
         connects to its socket (LocalServer.connect)."""
         if not self.local:
-            subprocess.run([self.args.zmx, "server"], env=self.env, capture_output=True,
+            subprocess.run([self.args.zmx, "_internal", "server"], env=self.env, capture_output=True,
                            timeout=30, check=True)
             self.local = RelayStream(path=os.path.join(self.runtime_dir, ".server"))
             self.local.wait(lambda: self.local.control, 30, "the server's hello")
         return self.local
+
+    def session_stream(self, name):
+        """A local pane's own connection to the session `name`, attached.
+        Returns the stream and its pane channel."""
+        stream = SessionStream(path=os.path.join(self.runtime_dir, name))
+        return stream, stream.open(name)
 
     def open_pane(self, layer, name, command, marker, remote=False):
         """Make a session that runs the command, and attach a pane to it.
@@ -585,7 +608,10 @@ class Bench:
         start = time.monotonic()
         stream.call("session.create", id=name, command=[word.encode() for word in command],
                     cols=COLUMNS, rows=ROWS)
-        channel = stream.open(name)
+        if remote:
+            channel = stream.open(name)
+        else:
+            stream, channel = self.session_stream(name)
         poke_until(lambda: stream.type(channel, "\r"),
                    lambda t: stream.wait(lambda: marker.encode() in stream.tail.get(channel, b""),
                                          t, repr(marker)), 30)
@@ -746,10 +772,9 @@ class Bench:
         name = self.session(f"reattach-{layer}")
         command, marker = self.fill_script()
         if layer == "v2":
-            stream = self.local_stream()
-            stream.call("session.create", id=name, command=[word.encode() for word in command],
-                        cols=COLUMNS, rows=ROWS)
-            channel = stream.open(name)
+            self.local_stream().call("session.create", id=name, command=[word.encode() for word in command],
+                                     cols=COLUMNS, rows=ROWS)
+            stream, channel = self.session_stream(name)
             stream.type(channel, "\r")
             stream.wait(lambda: marker.encode() in stream.tail.get(channel, b""), 120, repr(marker))
             stream.close_channel(channel)
@@ -770,9 +795,8 @@ class Bench:
         """Attach to the filled session and send the token. Returns the time
         in ms until its answer, and the bytes that the client got."""
         if layer == "v2":
-            stream = self.local_stream()
             start = time.monotonic()
-            channel = stream.open(name)
+            stream, channel = self.session_stream(name)
             stream.type(channel, f"{token}\n")
             end = stream.wait_output(channel, f"got-{token}".encode(), 60)
             replay = stream.received.get(channel, 0)
@@ -827,7 +851,7 @@ class Bench:
 
     def session_pids(self, binary, entry, names):
         """The pids of the session processes (`<binary> <entry> <name> …`)
-        of these names: v1's `__daemon`, v2's `__session`."""
+        of these names: v1's `__daemon`, v2's `_internal session`."""
         listing = subprocess.run(
             ["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True
         ).stdout
@@ -837,10 +861,11 @@ class Bench:
             if not command.startswith(binary + " "):
                 continue
             words = command[len(binary):].split()
-            if len(words) >= 2 and words[0] == entry and words[1] in names:
+            n = len(entry)
+            if len(words) > n and words[:n] == entry and words[n] in names:
                 pids.append(int(pid))
         if len(pids) != len(names):
-            raise BenchError(f"found {len(pids)} {entry} processes for {len(names)} sessions")
+            raise BenchError(f"found {len(pids)} {' '.join(entry)} processes for {len(names)} sessions")
         return pids
 
     def idle_groups(self, panes, names):
@@ -848,9 +873,9 @@ class Bench:
         clients. v2 has no client process: the app reads the channels. The
         programs in the panes are left out."""
         return {
-            ("v1", "session"): self.session_pids(self.args.v1_zmx, "__daemon", names["v1"]),
+            ("v1", "session"): self.session_pids(self.args.v1_zmx, ["__daemon"], names["v1"]),
             ("v2", "session"): [self.server_pid(),
-                                *self.session_pids(self.args.zmx, "__session", names["v2"])],
+                                *self.session_pids(self.args.zmx, ["_internal", "session"], names["v2"])],
             ("v1", "client"): [pane.program.pid for pane in panes["v1"]],
             ("v2", "client"): [],
         }

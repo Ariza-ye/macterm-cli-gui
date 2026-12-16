@@ -7,32 +7,18 @@ import WebKit
 
 @MainActor
 struct AgentBridgeTests {
-    private func makeAppState() -> AppState {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-agent-tests-\(UUID().uuidString).json")
-        let projectsDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-agent-tests-projects-\(UUID().uuidString)", isDirectory: true)
-        return AppState(
-            workspaceStore: WorkspaceStore(fileURL: tmp),
-            projectFiles: ProjectFileStore(directoryURL: projectsDir)
-        )
-    }
-
     private func makeHandler() -> (AgentRegistrationHandler, AgentRegistry, AppState, ProjectStore) {
-        let appState = makeAppState()
-        let projectStore = ProjectStore(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-agent-tests-store-\(UUID().uuidString).json"))
+        let appState = TestModel.appState()
+        let projectStore = TestModel.projectStore(appState)
         let registry = AgentRegistry()
         let handler = AgentRegistrationHandler(appState: appState, registry: registry)
         return (handler, registry, appState, projectStore)
     }
 
-    private func seedPane(_ appState: AppState, _ projectStore: ProjectStore) throws -> Pane {
-        let project = Project(name: "demo", path: "/tmp", sortOrder: 0)
-        projectStore.add(project)
-        appState.selectProject(project)
-        let workspace = try #require(appState.workspaces[project.id])
-        return try #require(workspace.tabs.first?.splitRoot.allPanes().first)
+    /// 在隔离的服务端模型中创建一个可注册 Agent 的本地分屏。
+    private func seedPane(_ appState: AppState) throws -> Pane {
+        let project = TestModel.project(appState, name: "demo")
+        return try #require(appState.model.activeTab(of: project.id)?.focusedPane)
     }
 
     /// Creates a real user-owned 0700 directory and Unix domain socket matching
@@ -124,8 +110,8 @@ struct AgentBridgeTests {
 
     @Test
     func agent_register_binds_opencode_and_custom_providers() throws {
-        let (handler, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (handler, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let (socketPath, cleanup) = try makeBridgeSocket(prefix: "agent")
         defer {
             registry.disconnect(pane: pane)
@@ -155,8 +141,8 @@ struct AgentBridgeTests {
 
     @Test
     func agent_register_requires_provider_while_legacy_commands_keep_defaults() throws {
-        let (handler, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (handler, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let (agySocket, cleanupAgy) = try makeBridgeSocket(prefix: "agy")
         defer {
             registry.disconnect(pane: pane)
@@ -193,8 +179,8 @@ struct AgentBridgeTests {
 
     @Test
     func agent_registration_server_accepts_socket_registration_round_trip() async throws {
-        let (handler, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (handler, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let (bridgeSocketPath, cleanupBridge) = try makeBridgeSocket(prefix: "agent")
         let serverDir = "/tmp/macterm-reg-test-\(UUID().uuidString.prefix(8))"
         let serverSocketPath = "\(serverDir)/agent.sock"
@@ -248,10 +234,8 @@ struct AgentBridgeTests {
 
     @Test
     func agent_register_rejects_when_gui_is_disabled() throws {
-        let appState = makeAppState()
-        let projectStore = ProjectStore(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-agent-disabled-store-\(UUID().uuidString).json"))
-        let pane = try seedPane(appState, projectStore)
+        let appState = TestModel.appState()
+        let pane = try seedPane(appState)
         let registry = AgentRegistry()
         let handler = AgentRegistrationHandler(
             appState: appState,
@@ -278,10 +262,8 @@ struct AgentBridgeTests {
 
     @Test
     func agent_runtime_toggles_socket_connections_and_intercept_scripts() async throws {
-        let appState = makeAppState()
-        let projectStore = ProjectStore(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("macterm-agent-runtime-store-\(UUID().uuidString).json"))
-        let pane = try seedPane(appState, projectStore)
+        let appState = TestModel.appState()
+        let pane = try seedPane(appState)
         let (bridgeSocketPath, cleanupBridge) = try makeBridgeSocket(prefix: "agent")
         let serverDir = "/tmp/macterm-runtime-test-\(UUID().uuidString.prefix(8))"
         let serverSocketPath = "\(serverDir)/agent.sock"
@@ -419,8 +401,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_syncs_and_switches_model_and_speed_over_socket() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -578,8 +560,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_starts_new_conversation_and_handles_rejection_over_socket() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -701,8 +683,8 @@ struct AgentBridgeTests {
 
     @Test
     func submit_moves_message_to_display_rows_immediately_and_deduplicates_or_restores_on_reject() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -796,8 +778,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_syncs_and_resolves_permissions_over_socket() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -924,8 +906,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_sends_attachments_without_text_and_restores_on_reject() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -1021,7 +1003,7 @@ struct AgentBridgeTests {
     @Test
     func agent_app_commands_trigger_new_conversation_and_toggle_terminal_visibility() async throws {
         let (_, _, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         let originalGUIEnabled = AgentSettings.shared.guiEnabled
@@ -1128,8 +1110,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_exit_sends_exit_command_and_closes_when_peer_disconnects() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -1188,8 +1170,8 @@ struct AgentBridgeTests {
 
     @Test
     func bridge_complete_streams_isolated_response_and_handles_reject_timeout_and_cancel() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         defer {
             registry.disconnect(pane: pane)
@@ -1292,8 +1274,8 @@ struct AgentBridgeTests {
 
     @Test
     func list_and_resume_sessions_loads_paginated_history_and_replaces_transcript() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let windowID = UUID()
         let surface = SurfaceRegistry.shared.surface(for: pane, in: .window(windowID))
         defer {
@@ -1559,8 +1541,8 @@ struct AgentBridgeTests {
 
     @Test
     func web_transcripts_keep_hosts_separate_and_revoke_old_attachments() async throws {
-        let (_, registry, appState, projectStore) = makeHandler()
-        let pane = try seedPane(appState, projectStore)
+        let (_, registry, appState, _) = makeHandler()
+        let pane = try seedPane(appState)
         let (path, serverFD, cleanup) = try makeListeningBridgeSocket(prefix: "agent")
         defer {
             registry.disconnect(pane: pane)

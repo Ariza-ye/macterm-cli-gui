@@ -1,4 +1,4 @@
-//! `macterm server` (design/001, design/002, design/003 §4, design/006 §1).
+//! `macterm _internal server` (design/001, design/002, design/003 §4, design/006 §1).
 //!
 //! One for each user and machine. It holds the registry of sessions and
 //! serves channel 0 to the GUI and the CLI: `session.create`, `list`,
@@ -9,7 +9,8 @@
 //! (`channel.open`, `close`, `pause`, `resume`; `relay.zig`).
 //!
 //! It stores nothing. Each session process holds its state and its exit
-//! status, and keeps the status until a client sends `session.kill`. So a
+//! status, and keeps the status until a client reads it (`statusRead`) or
+//! sends `session.kill`. So a
 //! new server, after a crash or an update, reads every session again from
 //! its socket and loses nothing.
 //!
@@ -36,6 +37,8 @@ const registry = @import("registry.zig");
 const runs = @import("runs.zig");
 const peers = @import("peers.zig");
 const model_ipc = @import("model_ipc.zig");
+const app_relay = @import("app_relay.zig");
+const forward = @import("forward.zig");
 
 const Peer = peers.Peer;
 const Entry = registry.Entry;
@@ -200,6 +203,8 @@ const Source = union(enum) {
     spawn: *Spawn,
     /// The fds of `Server.links`, which `link_host.Host.handle` reads.
     link,
+    /// The fds of `Server.forwards`, which `forward.handle` reads.
+    forward,
 };
 
 const Reactor = conn.Reactor(Source);
@@ -238,6 +243,8 @@ pub const Server = struct {
     /// A session ended or the server started: look for server files that
     /// no session runs, once every session settled (`pruneBuilds`).
     prune_due: bool = true,
+    /// The tag of the last `wait` sent to a session (`registry.startWait`).
+    wait_tag: u64 = 0,
     /// The roaming links (`link.open`, design/009).
     links: link_host.Host,
     /// Socket pair ends of new links. Each becomes a client at the end of the
@@ -246,6 +253,10 @@ pub const Server = struct {
     pending_peers: std.ArrayList(i32) = .empty,
     /// The model, when the app gave a state folder (`model_ipc.zig`).
     model: model_ipc.State = .{},
+    /// The app actions that wait for the app (`app_relay.zig`).
+    app: app_relay.State = .{},
+    /// The input that goes to a host's server (`forward.zig`).
+    forwards: forward.State = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, fds: Bound) !Server {
         var epoch: u64 = undefined;
@@ -301,6 +312,9 @@ pub const Server = struct {
             const link_start = reactor.fds.items.len;
             try s.links.pollFds(&reactor.fds, s.gpa);
             try reactor.tag(s.gpa, .link);
+            const forward_start = reactor.fds.items.len;
+            try forward.pollFds(s, &reactor.fds);
+            try reactor.tag(s.gpa, .forward);
 
             try reactor.poll(s.pollTimeout());
 
@@ -312,6 +326,7 @@ pub const Server = struct {
                     };
                     registry.reapChildren(s);
                     runs.reapRuns(s);
+                    forward.reap(s);
                 },
                 .listen => if (pfd.revents & lib_posix.POLL.IN != 0) peers.accept(s),
                 .peer => |p| {
@@ -340,10 +355,11 @@ pub const Server = struct {
                     if (!sp.done and pfd.revents & lib_posix.POLL.OUT != 0) registry.writeSpawn(s, sp);
                     if (!sp.done and pfd.revents & ~@as(i16, lib_posix.POLL.OUT) != 0) registry.readSpawn(s, sp);
                 },
-                .link => {},
+                .link, .forward => {},
             };
             registry.finishSpawns(s);
-            s.links.handle(reactor.fds.items[link_start..], s.now());
+            s.links.handle(reactor.fds.items[link_start..forward_start], s.now());
+            forward.handle(s, reactor.fds.items[forward_start..]);
             for (s.pending_peers.items) |fd| peers.addPeer(s, fd);
             s.pending_peers.clearRetainingCapacity();
             s.timers();
@@ -373,6 +389,8 @@ pub const Server = struct {
     pub fn pollTimeout(s: *const Server) i32 {
         const t = s.now();
         var next: ?i64 = s.model.deadline();
+        if (s.app.deadline()) |d| next = @min(next orelse d, d);
+        if (s.forwards.deadline()) |d| next = @min(next orelse d, d);
         if (s.idle_since) |since| next = @min(next orelse since + idle_exit_ms, since + idle_exit_ms);
         for (s.spawns.items) |sp| {
             const d = sp.started_at + spawn_ms;
@@ -387,6 +405,7 @@ pub const Server = struct {
         };
         for (s.entries.items) |e| {
             if (e.kill_deadline) |d| next = @min(next orelse d, d);
+            if (registry.waitDeadline(e)) |d| next = @min(next orelse d, d);
             if (!e.settled(t)) {
                 const d = e.connected_at + settle_ms;
                 next = @min(next orelse d, d);
@@ -448,6 +467,7 @@ pub const Server = struct {
     pub fn shutdown(s: *Server) void {
         model_ipc.flush(s);
         s.links.deinit();
+        s.forwards.deinit(s.gpa);
         s.closeListen();
         for (s.peers.items) |p| {
             p.conn.close();
@@ -468,6 +488,7 @@ pub const Server = struct {
                 if (e.state) |st| lib_posix.kill(@intCast(st.pid), lib_posix.SIG.KILL) catch {};
                 e.kill_deadline = null;
             };
+            registry.expireWaits(s, e, t);
             if (!e.settled(t)) continue;
             // A session that never answered: an info that waits for it gets
             // nothing true to show.
@@ -476,7 +497,11 @@ pub const Server = struct {
                 defer s.gpa.free(waiters);
                 for (waiters) |w| switch (w.kind) {
                     .create => peers.replyError(s, w.peer, w.re, .start_failed, "The session does not answer."),
-                    .info, .list, .seen, .history, .inspect, .subscribe => peers.replyError(s, w.peer, w.re, .not_found, "The session does not answer."),
+                    .info, .list, .seen, .history, .inspect, .subscribe, .wait => peers.replyError(s, w.peer, w.re, .not_found, "The session does not answer."),
+                    .typing => {
+                        if (w.input) |i| i.deinit(s.gpa);
+                        peers.replyError(s, w.peer, w.re, .not_found, "The session does not answer.");
+                    },
                     .kill => registry.wait(s, &e.waiters, w),
                 };
             }
@@ -508,6 +533,8 @@ pub const Server = struct {
         runs.finishRuns(s);
         registry.answerLists(s);
         model_ipc.timers(s);
+        app_relay.timers(s);
+        forward.timers(s);
     }
 
     pub fn sweep(s: *Server) void {
@@ -516,6 +543,9 @@ pub const Server = struct {
         while (i < s.peers.items.len) {
             const p = s.peers.items[i];
             if (p.conn.dead) {
+                registry.cancelWaits(s, p.id);
+                app_relay.peerGone(s, p.id);
+                forward.peerGone(s, p.id);
                 // Nobody waits for its commands: they end now, and free
                 // their places (`max_runs`).
                 for (s.runs.items) |r| if (r.peer == p.id and !r.timed_out) {
@@ -551,10 +581,15 @@ pub const Server = struct {
         while (i < s.entries.items.len) {
             const e = s.entries.items[i];
             if (e.conn.dead) {
+                // A create that waits for this session to go starts now.
+                registry.startReplacements(s, e);
+                e.replacing.deinit(s.gpa);
                 e.conn.deinit(s.gpa);
+                for (e.waiters.items) |w| if (w.input) |input| input.deinit(s.gpa);
                 e.waiters.deinit(s.gpa);
                 s.gpa.free(e.build);
                 if (e.build_key) |k| s.gpa.free(k);
+                if (e.session_key) |k| s.gpa.free(k);
                 s.gpa.free(e.id);
                 s.gpa.destroy(e);
                 _ = s.entries.orderedRemove(i);

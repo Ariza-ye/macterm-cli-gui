@@ -15,6 +15,16 @@ struct PaletteItem: Identifiable {
     let id: String
     let title: String
     let subtitle: String?
+    /// The subtitle ends in a path (`PathRow`): a long one is cut in the
+    /// middle, so the end of the path stays. Other subtitles are cut at the
+    /// end.
+    let subtitleIsPath: Bool
+    /// The names of the project path that `title` is
+    /// (`Project.displayPathText`), or nil. The row draws them with a dim
+    /// separator (`ProjectPathText`).
+    let titlePath: [String]?
+    /// The same for `subtitle`.
+    let subtitlePath: [String]?
     let category: String?
     let keybind: String?
     /// The keybind split into individual glyphs (e.g. `["⇧", "⌘", "A"]`) so the
@@ -35,7 +45,7 @@ struct PaletteItem: Identifiable {
     /// icon file. A row that opens a scope shows the scope's pill glyph by
     /// default, with a chevron at the trailing edge, so a place to go reads
     /// differently from a thing to do.
-    let icon: PaletteIcon?
+    var icon: PaletteIcon?
     /// Something wrong with what the row opens — a palette file that
     /// didn't read — shown as a warning glyph at the trailing edge, with
     /// this text as its tooltip. The row stays enabled: entering it shows
@@ -43,6 +53,10 @@ struct PaletteItem: Identifiable {
     let warning: String?
     /// The row's ⌥ action, if it has one.
     let alt: PaletteAltAction?
+    /// Short text at the trailing edge (an extension row's `detail:`).
+    let detail: String?
+    /// A dot at the trailing edge (an extension row's `state:`).
+    let state: PaletteRowState?
     /// More text that a query matches, after the title: a command's English
     /// title, so that a command is found by its English name in any language.
     let searchAliases: [String]
@@ -54,6 +68,9 @@ struct PaletteItem: Identifiable {
         id: String? = nil,
         title: String,
         subtitle: String? = nil,
+        subtitleIsPath: Bool = false,
+        titlePath: [String]? = nil,
+        subtitlePath: [String]? = nil,
         category: String? = nil,
         keybind: String? = nil,
         keybindSymbols: [String]? = nil,
@@ -63,6 +80,8 @@ struct PaletteItem: Identifiable {
         icon: PaletteIcon? = nil,
         warning: String? = nil,
         alt: PaletteAltAction? = nil,
+        detail: String? = nil,
+        state: PaletteRowState? = nil,
         searchAliases: [String] = [],
         highlights: [Int] = [],
         action: @escaping () -> Void
@@ -70,6 +89,9 @@ struct PaletteItem: Identifiable {
         self.id = id ?? "\(category ?? "")/\(title)"
         self.title = title
         self.subtitle = subtitle
+        self.subtitleIsPath = subtitleIsPath
+        self.titlePath = titlePath
+        self.subtitlePath = subtitlePath
         self.category = category
         self.keybind = keybind
         self.keybindSymbols = keybindSymbols
@@ -79,6 +101,8 @@ struct PaletteItem: Identifiable {
         self.icon = icon ?? opensScope?.pill.icon
         self.warning = warning
         self.alt = alt
+        self.detail = detail
+        self.state = state
         self.searchAliases = searchAliases
         self.highlights = highlights
         self.action = action
@@ -93,6 +117,9 @@ struct PaletteItem: Identifiable {
             id: id,
             title: title,
             subtitle: subtitle,
+            subtitleIsPath: subtitleIsPath,
+            titlePath: titlePath,
+            subtitlePath: subtitlePath,
             category: category,
             keybind: keybind,
             keybindSymbols: keybindSymbols,
@@ -102,6 +129,8 @@ struct PaletteItem: Identifiable {
             icon: icon,
             warning: warning,
             alt: alt,
+            detail: detail,
+            state: state,
             searchAliases: searchAliases,
             highlights: highlights ?? self.highlights,
             action: action
@@ -114,6 +143,14 @@ struct PaletteItem: Identifiable {
     func with(_ match: Search.Match, boost: Int = 0) -> PaletteItem {
         with(score: -Int(match.score) - boost, highlights: match.highlights)
     }
+}
+
+/// The dot of a row: what an extension row's `state:` says. The palette row
+/// and a panel row draw it the same way. Any other value gives no dot.
+enum PaletteRowState: String, Equatable {
+    case ok
+    case warning
+    case error
 }
 
 /// What a row does with ⌥ held: a second action, named so the row can show

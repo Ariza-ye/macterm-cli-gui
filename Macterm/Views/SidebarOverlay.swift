@@ -1,10 +1,14 @@
+import AppKit
 import SwiftUI
 
-/// The overlay peek is a separate visual surface, never a second split-view
-/// column. It is a side panel with the surface of the Project Insights panel
+/// The overlay peek is a separate visual surface, never a column of the
+/// window's split view. It is a side panel with the surface of the Project Insights panel
 /// (`glassPanel`, `GlassPanelMetrics.sidePanelCornerRadius`), mirrored on the
 /// leading side: it starts below the toolbar and keeps the same inset from
 /// the window content.
+///
+/// The rows end at the footer, and the footer is on the same glass as the
+/// rows (`SidebarContent.rowsEndAtFooter`, issue 0938).
 struct SidebarOverlayPanel: View {
     let width: CGFloat
     let chromeHidden: Bool
@@ -14,34 +18,37 @@ struct SidebarOverlayPanel: View {
     let onResizeStateChanged: (Bool) -> Void
 
     var body: some View {
+        rows
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            // The rows scroll inside the panel's corners, not over its stroke.
+            .clipShape(RoundedRectangle(cornerRadius: GlassPanelMetrics.sidePanelCornerRadius, style: .continuous))
+            .glassPanel(cornerRadius: GlassPanelMetrics.sidePanelCornerRadius)
+            .overlay(alignment: .trailing) {
+                ResizeDragBand(
+                    axis: .horizontal,
+                    valueAtDragStart: { width },
+                    resizedValue: { start, delta in
+                        SidebarOverlayMetrics.resizedWidth(start: start, delta: delta)
+                    },
+                    onResize: onResize,
+                    onResizeStateChanged: onResizeStateChanged
+                )
+                .frame(width: SplitDividerMetrics.bandThickness)
+            }
+            .padding(GlassPanelMetrics.sidePanelInset)
+            // With the title bar hidden, SwiftUI keeps the titlebar's safe area.
+            // Ignore it, so the inset counts from the window top, as the detail
+            // column (and the Project Insights panel in it) does.
+            .ignoresSafeArea(chromeHidden ? .container : [], edges: .top)
+    }
+
+    private var rows: some View {
         SidebarContent(
             presentation: presentation,
             isInteractive: isInteractive,
-            paintsFallbackFooterBackground: false,
-            forcesScrollEdgeEffects: true
+            isOverlay: true
         )
-        .frame(width: width)
-        .frame(maxHeight: .infinity)
-        // The rows scroll inside the panel's corners, not over its stroke.
-        .clipShape(RoundedRectangle(cornerRadius: GlassPanelMetrics.sidePanelCornerRadius, style: .continuous))
-        .glassPanel(cornerRadius: GlassPanelMetrics.sidePanelCornerRadius)
-        .overlay(alignment: .trailing) {
-            ResizeDragBand(
-                axis: .horizontal,
-                valueAtDragStart: { width },
-                resizedValue: { start, delta in
-                    SidebarOverlayMetrics.resizedWidth(start: start, delta: delta)
-                },
-                onResize: onResize,
-                onResizeStateChanged: onResizeStateChanged
-            )
-            .frame(width: SplitDividerMetrics.bandThickness)
-        }
-        .padding(GlassPanelMetrics.sidePanelInset)
-        // With the title bar hidden, SwiftUI keeps the titlebar's safe area.
-        // Ignore it, so the inset counts from the window top, as the detail
-        // column (and the Project Insights panel in it) does.
-        .ignoresSafeArea(chromeHidden ? .container : [], edges: .top)
     }
 }
 

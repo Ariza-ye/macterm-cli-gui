@@ -1,11 +1,12 @@
 import AppKit
 import Foundation
 
-/// Palette source for directory completions. Consulted only when the query
-/// looks like a path. If the exact path matches a directory, it's surfaced
-/// as the top result — and if that directory is already an opened project,
-/// the top item switches to it, with an "add another project" item below
-/// (a directory is not an identity; it can back several projects).
+/// Palette source for directory completions (`PathCompleter`). Consulted
+/// only when the query looks like a path. If the exact path matches a
+/// directory, it's surfaced as the top result — and if that directory is
+/// already an opened project, the top item switches to it, with an "add
+/// another project" item below (a directory is not an identity; it can
+/// back several projects).
 @MainActor
 struct DirectorySource: PaletteSource {
     private static var category: String {
@@ -19,25 +20,7 @@ struct DirectorySource: PaletteSource {
         if PaletteQuery.isRemoteSpecQuery(query) {
             return remoteItems(spec: query, context: context)
         }
-        let expanded = (query as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return [] }
-
-        let fm = FileManager.default
-        let dir: String
-        let prefix: String
-        let exactMatch: String?
-
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
-            dir = expanded
-            prefix = ""
-            exactMatch = expanded
-        } else {
-            dir = (expanded as NSString).deletingLastPathComponent
-            prefix = (expanded as NSString).lastPathComponent
-            exactMatch = nil
-        }
-        guard fm.fileExists(atPath: dir) else { return [] }
+        guard let completion = PathCompleter.complete(query) else { return [] }
 
         var items: [PaletteItem] = []
 
@@ -66,35 +49,39 @@ struct DirectorySource: PaletteSource {
         }
 
         // Exact match at the top (when the typed path is itself a directory).
-        if let exact = exactMatch {
-            appendRows(name: (exact as NSString).lastPathComponent, fullPath: exact)
+        if let exact = completion.exactMatch {
+            appendRows(name: PathRow.title(for: exact), fullPath: exact)
         }
 
-        // Children rank below every exact-match row.
-        let entries = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
-        entries
-            .filter { name in
-                let full = (dir as NSString).appendingPathComponent(name)
-                var childIsDir: ObjCBool = false
-                guard fm.fileExists(atPath: full, isDirectory: &childIsDir), childIsDir.boolValue else { return false }
-                // Hide dotdirs — unless the user's typed prefix itself opts into
-                // the hidden namespace (e.g. `~/.conf` should complete `.config`).
-                if !prefix.hasPrefix("."), name.hasPrefix(".") { return false }
-                if prefix.isEmpty { return true }
-                // Completion, not search: a prefix, folded as `Search` folds.
-                return Search.hasPrefix(name, prefix)
-            }
-            // `contentsOfDirectory` order is unspecified; sort so BOTH which 10
-            // children survive the cap AND their ranking are deterministic
-            // across runs and filesystems. The cap counts directories, not
-            // rows — a backed child's add-another row rides along.
-            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            .prefix(10)
-            .forEach { name in
-                appendRows(name: name, fullPath: (dir as NSString).appendingPathComponent(name))
-            }
+        // Children rank below every exact-match row. The completer's cap
+        // counts directories, not rows — a backed child's add-another row
+        // rides along.
+        for child in completion.children {
+            appendRows(name: PathRow.title(for: child), fullPath: child)
+        }
 
         return items
+    }
+
+    /// The local directory that a row of this source points at, from its id
+    /// (`dir-open:`, `dir-switch:` or `dir-new:` and the full path). Nil for
+    /// any other row, a remote row too.
+    static func path(of item: PaletteItem) -> String? {
+        for prefix in ["dir-open:", "dir-switch:", "dir-new:"] where item.id.hasPrefix(prefix) {
+            return String(item.id.dropFirst(prefix.count))
+        }
+        return nil
+    }
+
+    /// The text that Tab puts in the field: the field text
+    /// (`PathCompleter.fieldText`) of the first directory row that is not
+    /// the query. After a Tab, the typed directory is the exact-match row
+    /// at the top, so the next Tab skips it and takes its first child.
+    static func tabCompletion(query: String, items: [PaletteItem]) -> String? {
+        items.lazy
+            .compactMap { path(of: $0) }
+            .map { PathCompleter.fieldText(for: $0, typed: query) }
+            .first { $0 != query }
     }
 
     func emptyItems(context _: PaletteContext) -> [PaletteItem]? {
@@ -120,7 +107,7 @@ struct DirectorySource: PaletteSource {
                 category: Self.category,
                 score: 0
             ) { [appState = context.appState] in
-                appState.selectProject(existing)
+                appState.showLastTab(of: existing)
             }
             return [switchItem, newProjectItem(name: name, fullPath: spec, context: context, score: 1)]
         }
@@ -129,21 +116,23 @@ struct DirectorySource: PaletteSource {
             title: name,
             subtitle: String(localized: "Add remote project: \(spec)"),
             category: Self.category,
-            score: 0
-        ) { [appState = context.appState] in
-            Self.addRemote(spec, appState: appState)
-        }
+            score: 0,
+            opensScope: Self.remoteFolderScope(spec, context: context)
+        ) {}
         return [addItem]
     }
 
-    /// A new remote project goes through the New Remote Project dialog,
-    /// filled in, which checks the folder on the host at once (0358): the
-    /// login, the install question and a refusal show there, and the user
-    /// can correct a field. The name follows the folder
-    /// (`ProjectPath.remoteDisplayName`) until the user types one.
-    private static func addRemote(_ spec: String, appState: AppState) {
-        guard let draft = NewRemoteProjectDraft(path: spec) else { return }
-        appState.presentNewRemoteProject(draft)
+    /// A new remote project goes through step 2 of New Remote Project, the
+    /// folder on the host, filled in (`RemoteHostsPaletteScope.folderInput`):
+    /// its action row checks the folder on the host (0358), and the user
+    /// can correct it there.
+    private static func remoteFolderScope(_ spec: String, context: PaletteContext) -> PaletteScopeID? {
+        guard case let .remote(user, host, directory) = ProjectPath.parse(spec) else { return nil }
+        return .input(RemoteHostsPaletteScope.folderInput(
+            destination: HostCommands.destination(user: user, host: host),
+            directory: directory,
+            context: context
+        ))
     }
 
     private func directoryItem(
@@ -157,24 +146,23 @@ struct DirectorySource: PaletteSource {
             return PaletteItem(
                 id: "dir-switch:\(fullPath)",
                 title: existing.name,
-                subtitle: String(localized: "Switch to project: \(fullPath)"),
+                subtitle: PathRow.Action.switchToProject.subtitle(for: fullPath),
+                subtitleIsPath: true,
                 category: Self.category,
                 score: score
             ) { [appState = context.appState] in
-                appState.selectProject(existing)
+                appState.showLastTab(of: existing)
             }
         }
         return PaletteItem(
             id: "dir-open:\(fullPath)",
             title: name,
-            subtitle: String(localized: "Open as new project: \(fullPath)"),
+            subtitle: PathRow.Action.openAsNewProject.subtitle(for: fullPath),
+            subtitleIsPath: true,
             category: Self.category,
             score: score
         ) { [appState = context.appState, projectStore = context.projectStore] in
-            let project = projectStore.findOrCreate(
-                name: name,
-                path: fullPath
-            )
+            guard let project = projectStore.findOrCreate(name: name, path: fullPath) else { return }
             appState.selectProject(project)
         }
     }
@@ -192,15 +180,13 @@ struct DirectorySource: PaletteSource {
         PaletteItem(
             id: "dir-new:\(fullPath)",
             title: name,
-            subtitle: String(localized: "Add another project: \(fullPath)"),
+            subtitle: PathRow.Action.addAnotherProject.subtitle(for: fullPath),
+            subtitleIsPath: true,
             category: Self.category,
-            score: score
+            score: score,
+            opensScope: Self.remoteFolderScope(fullPath, context: context)
         ) { [appState = context.appState, projectStore = context.projectStore] in
-            guard ProjectPath.isRemote(fullPath) else {
-                appState.selectProject(projectStore.create(name: name, path: fullPath))
-                return
-            }
-            Self.addRemote(fullPath, appState: appState)
+            if let project = projectStore.create(name: name, path: fullPath) { appState.selectProject(project) }
         }
     }
 }

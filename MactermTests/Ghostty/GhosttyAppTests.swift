@@ -21,12 +21,15 @@ struct GhosttyAppTests {
         return url.path
     }
 
-    /// A finalized config from `files`, loaded in order.
-    private func makeConfig(_ files: [String]) throws -> ghostty_config_t {
+    /// A finalized config from `files`, loaded in order, then their
+    /// `config-file` includes, then `last`, as `GhosttyApp.buildConfig` loads.
+    private func makeConfig(_ files: [String], last: String? = nil) throws -> ghostty_config_t {
         let config = try #require(ghostty_config_new())
         for file in files {
             ghostty_config_load_file(config, file)
         }
+        ghostty_config_load_recursive_files(config)
+        if let last { ghostty_config_load_file(config, last) }
         ghostty_config_finalize(config)
         return config
     }
@@ -36,7 +39,7 @@ struct GhosttyAppTests {
         let layer = try write("layer", ThemeResolver.sideLayer(side))
         let baseline = try makeConfig([user])
         defer { ghostty_config_free(baseline) }
-        let config = try makeConfig([user, layer])
+        let config = try makeConfig([user], last: layer)
         defer { ghostty_config_free(config) }
         return GhosttyApp.readThemeSideColors(from: config, baseline: baseline)
     }
@@ -103,5 +106,50 @@ struct GhosttyAppTests {
         let split = try makeSplit(paletteOverride: "window-theme = bogus\nno-such-key = 1")
         let colors = try #require(try readSide(split.dark, over: split.user))
         #expect(colors.background == rgb(0x202020))
+    }
+
+    /// The theme sides that libghostty merged from the files of `files`.
+    private func themeSides(_ files: [String]) throws -> ThemeResolver.Sides? {
+        let config = try makeConfig(files)
+        defer { ghostty_config_free(config) }
+        return GhosttyConfigKey.theme("theme").read(from: config)
+    }
+
+    /// A pair set in an included file: libghostty loads the include after
+    /// the root file, so the include's pair wins over the root's later line,
+    /// and the dark side has the user's color key over it.
+    @Test
+    func aPairInAnIncludeReadsBothSides() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let split = try makeSplit()
+        _ = try write("included.conf", "theme = light:\(split.light),dark:\(split.dark)\n")
+        let user = try write("root", "config-file = included.conf\ntheme = Root Theme\npalette = 1=#abcdef\n")
+        let sides = try #require(try themeSides([user]))
+        #expect(sides == ThemeResolver.Sides(light: split.light, dark: split.dark))
+        let colors = try #require(try readSide(sides.dark, over: user))
+        #expect(colors.background == rgb(0x202020))
+        #expect(colors.palette[1] == rgb(0xABCDEF))
+    }
+
+    @Test
+    func aPlainThemeHasTheSameNameOnBothSides() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let user = try write("config", "theme = Builtin Tango Dark\n")
+        #expect(try themeSides([user]) == ThemeResolver.Sides(light: "Builtin Tango Dark", dark: "Builtin Tango Dark"))
+    }
+
+    /// libghostty refuses a pair with one side, so it gives no sides.
+    @Test
+    func aPairWithOneSideReadsNoSides() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let user = try write("config", "theme = dark:Builtin Tango Dark\n")
+        #expect(try themeSides([user]) == nil)
+    }
+
+    @Test
+    func noThemeLineReadsNoSides() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let user = try write("config", "font-size = 14\n")
+        #expect(try themeSides([user]) == nil)
     }
 }

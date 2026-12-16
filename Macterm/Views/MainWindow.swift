@@ -28,8 +28,7 @@ struct MainWindow: View {
     private var initialNativeSidebarVisible: Bool?
     @State
     private var initialSidebarVisibilityBeingApplied: Bool?
-    @State
-    private var sidebarPresentation = SidebarPresentationState()
+    private var sidebarPresentation: SidebarPresentationState { windowState.sidebar }
     /// The sidebar is temporarily out because the pointer is at the leading
     /// edge while the user's toggle state still says hidden. Resize peeks use
     /// `columnVisibility`; overlay peeks leave that column hidden and mount a
@@ -164,9 +163,9 @@ struct MainWindow: View {
                 // to paint another tinted layer here — doing so stacks two
                 // translucent fills and the detail reads as darker than the
                 // strip around the sidebar.
-                if let project = activeProjectWithWorkspace {
-                    if projectHasAnyTab(project) {
-                        WorkspaceView(project: project)
+                if let project = activeProjectWithTabs {
+                    if showsTab(of: project) {
+                        TabContentView(project: project)
                             .id(project.id)
                     } else {
                         EmptyProjectView(project: project)
@@ -180,7 +179,7 @@ struct MainWindow: View {
             // the trailing side. It covers the panes; it never resizes them.
             .overlay(alignment: .trailing) {
                 if #available(macOS 26.0, *), ProjectMemory.showsPanel(in: windowState),
-                   let project = activeProject, ProjectMemory.covers(project.id)
+                   let project = activeProject, ProjectMemory.covers(project)
                 {
                     ProjectMemoryPanel(project: project)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -208,9 +207,14 @@ struct MainWindow: View {
                         UpdateToolbarButton()
                     }
                 }
-                // Only while Project Insights is on (Settings → Intelligence)
-                // and the button is not hidden (Settings → Appearance → Toolbar).
-                if ProjectMemory.isEnabled, preferences.showProjectInsightsButton {
+                // macOS 26 puts adjacent plain buttons in one glass capsule.
+                // A fixed spacer keeps the update button apart from the
+                // Project Insights button. The spacer reads `updateAvailable`,
+                // not `status`, so a download does not rebuild the toolbar.
+                if #available(macOS 26.0, *), Updater.shared.updateAvailable, showsProjectInsightsButton {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                }
+                if showsProjectInsightsButton {
                     ToolbarItem(placement: .primaryAction) {
                         // Filled while the panel is up, as a toggle's state.
                         Button(
@@ -292,6 +296,7 @@ struct MainWindow: View {
                 appState.noteKeyWindow(appState.canonicalWindowState(for: window, proposed: windowState))
             },
             shouldHideOnClose: { appState.appDelegate?.hidesInsteadOfClosing($0) ?? true },
+            onWindowHidden: { appState.windowWillHide($0) },
             onWindowFrameChanged: { appState.windowFrameDidChange($0) }
         ))
         .overlay {
@@ -312,17 +317,6 @@ struct MainWindow: View {
         // covered by the palette's own dismissal animation.
         .overlay {
             ToastOverlay()
-        }
-        // The New Remote Project dialog is an NSAlert sheet, as the
-        // install question (`NewRemoteProjectDialog`). The flag asks for it.
-        .onChange(of: windowState.isNewRemoteProjectSheetPresented) { _, presented in
-            guard presented else { return }
-            presentNewRemoteProjectDialog()
-        }
-        .onChange(of: attachedWindow) { _, window in
-            // A request from before the window was attached.
-            guard window != nil, windowState.isNewRemoteProjectSheetPresented else { return }
-            presentNewRemoteProjectDialog()
         }
         .sheet(
             item: $windowState.passwordEditor,
@@ -347,11 +341,16 @@ struct MainWindow: View {
         }
         .task {
             guard !appState.hasRestoredSelection else { return }
-            appState.restoreSelection(projects: projectStore.projects)
-            // After the restore, never before: "is this a fresh install?" is
-            // only answerable once the snapshot is loaded, `pinned.yaml` is
-            // reconciled and a load failure is known (see FirstRunSeed).
-            appState.seedFirstRunIfNeeded(projectStore: projectStore)
+            // The model is on the server: the restore reads it, so the
+            // restore waits for the model. The unit-test host runs no server.
+            if SessionClient.liveBypass != .unitTestHost, !appState.modelConnection.isConnected {
+                await appState.modelConnection.connectUntilReady { [appState] in
+                    appState.presentToast(String(localized: "The session server is not available. Macterm tries again."))
+                }
+            }
+            guard !appState.hasRestoredSelection else { return }
+            // The GUI state, the first-run seed, then the pinned tabs.
+            appState.restoreAtLaunch(projectStore: projectStore)
             // After the restore, so the saved windows' projects exist. This
             // window adopts the first saved entry and opens the rest (#345).
             appState.restoreWindows(adopting: windowState)
@@ -479,12 +478,9 @@ struct MainWindow: View {
         }
         .onChange(of: windowState.isCommandPaletteVisible) { _, visible in
             guard !visible else { return }
-            // Every close lands back on the root next time, however it closed
-            // (⌘P included); a scope's search text goes with it.
-            if windowState.paletteScope != nil {
-                windowState.resetPaletteStack()
-                appState.commandPaletteQuery = ""
-            }
+            // The next open shows what this close left on screen
+            // (`WindowState.keepPaletteForNextOpen`).
+            windowState.keepPaletteForNextOpen()
             // Run a post-dismiss action if one was registered, otherwise return
             // focus to the active terminal pane so typing resumes immediately.
             if let action = appState.postPaletteAction {
@@ -493,6 +489,10 @@ struct MainWindow: View {
             } else {
                 DispatchQueue.main.async { appState.restoreFocusToActivePane() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .paneUserInteraction)) { note in
+            guard let window = note.object as? NSWindow, window === attachedWindow else { return }
+            appState.collapseSidebarSelection(in: windowState)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
             if isOverlayPeeking { overlayMenuTrackingDepth += 1 }
@@ -766,20 +766,6 @@ struct MainWindow: View {
         withAnimation(peekTransitionAnimation) { columnVisibility = .detailOnly }
     }
 
-    private func presentNewRemoteProjectDialog() {
-        // A sheet needs the window: the request waits until it is attached.
-        guard let window = attachedWindow else { return }
-        let draft = windowState.newRemoteProjectDraft
-        windowState.isNewRemoteProjectSheetPresented = false
-        windowState.newRemoteProjectDraft = nil
-        let dialog = NewRemoteProjectDialog(draft: draft) { [appState, projectStore] name, path in
-            // Always create: a folder can back several projects, so a repeat
-            // host:dir adds a distinct project rather than reusing the last.
-            appState.selectProject(projectStore.create(name: name, path: path))
-        }
-        dialog.present(on: window, startCheck: draft != nil)
-    }
-
     private func cancelDeferredPeek() {
         deferredPeekTask?.cancel()
         deferredPeekTask = nil
@@ -890,19 +876,25 @@ struct MainWindow: View {
         // mirrors whichever window is KEY, so a background window would redraw
         // itself as whatever the frontmost one is showing (#345).
         guard let pid = windowState.activeProjectID else { return nil }
-        // The pinned and the scratch workspaces have no ProjectStore row; render
-        // them through their synthetic projects.
-        if let synthetic = Project.synthetic(for: pid) { return synthetic }
-        return projectStore.projects.first { $0.id == pid }
+        return appState.model.project(pid)
     }
 
-    private var activeProjectWithWorkspace: Project? {
-        guard let project = activeProject, appState.workspaces[project.id] != nil else { return nil }
+    private var activeProjectWithTabs: Project? {
+        guard let project = activeProject else { return nil }
         return project
     }
 
-    private func projectHasAnyTab(_ project: Project) -> Bool {
-        !(appState.workspaces[project.id]?.tabs.isEmpty ?? true)
+    /// Whether this window shows a tab of `project`: false for a project with
+    /// no tabs and for the project screen (`WindowState.showsProjectScreen`),
+    /// which show `EmptyProjectView`.
+    private func showsTab(of project: Project) -> Bool {
+        appState.selectedTab(for: project.id, in: windowState) != nil
+    }
+
+    /// Project Insights is on (Settings → Intelligence) and its button is not
+    /// hidden (Settings → Appearance → Toolbar).
+    private var showsProjectInsightsButton: Bool {
+        ProjectMemory.isEnabled && preferences.showProjectInsightsButton
     }
 
     private var agentBackgroundColor: NSColor? {
@@ -917,9 +909,8 @@ struct MainWindow: View {
 
     private var activeTabTitle: String {
         guard let project = activeProject else { return "" }
-        // A sentinel workspace has no project directory worth advertising.
-        if Project.isSynthetic(project.id) { return "" }
-        return project.path
+        // A project with no folder has no directory worth advertising.
+        return project.hasFolder ? project.path : ""
     }
 }
 
@@ -937,7 +928,7 @@ struct WelcomeView: View {
 
     private var shortcuts: [(HotkeyAction, String)] {
         [
-            (.openProject, String(localized: "Open a project")),
+            (.openProject, String(localized: "New project")),
             (.newScratchTab, String(localized: "New scratch tab")),
             (.toggleCommandPalette, String(localized: "Command palette")),
             (.toggleSidebar, String(localized: "Toggle sidebar")),
@@ -951,10 +942,10 @@ struct WelcomeView: View {
             VStack(spacing: 6) {
                 Text(appDisplayName)
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(MactermTheme.fg)
+                    .foregroundStyle(.primary)
                 Text("No project selected")
                     .font(.system(size: 12))
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -962,11 +953,11 @@ struct WelcomeView: View {
                     HStack(spacing: 10) {
                         Text(label)
                             .font(.system(size: 12))
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(.secondary)
                             .frame(width: 160, alignment: .leading)
                         Text(shortcutLabel(for: action))
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(MactermTheme.fgDim)
+                            .foregroundStyle(.tertiary)
                     }
                 }
             }
@@ -985,79 +976,69 @@ struct WelcomeView: View {
 /// key, which is what claims the tab back and renders the panes again.
 private struct MirroredTabNotice: View {
     var body: some View {
-        VStack(spacing: 4) {
-            Text("Showing in another window")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(MactermTheme.fg)
-            Text("Click to work here")
-                .font(.system(size: 11))
-                .foregroundStyle(MactermTheme.fgMuted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        StandAsideNotice(
+            title: String(localized: "Showing in another window"),
+            detail: String(localized: "Click to work here")
+        )
         .contentShape(Rectangle())
     }
 }
 
-struct EmptyProjectView: View {
-    let project: Project
-
-    @State
-    private var preferences = Preferences.shared
-
-    /// See `WelcomeView.shortcutLabel` — same rebind-observability need.
-    private func shortcutLabel(for action: HotkeyAction) -> String {
-        _ = preferences.hotkeyVersion
-        return HotkeyRegistry.displayString(for: HotkeyRegistry.selectedShortcutString(for: action))
-    }
-
-    private var shortcuts: [(HotkeyAction, String)] {
-        [
-            (.newTab, String(localized: "New tab")),
-            (.openProject, String(localized: "Open another project")),
-            (.toggleCommandPalette, String(localized: "Command palette")),
-            (.toggleSidebar, String(localized: "Toggle sidebar")),
-        ]
-    }
+/// A notice in place of panes or a pane that shows in another window: a
+/// title and one line under it, in the middle of the space.
+struct StandAsideNotice: View {
+    let title: String
+    let detail: String
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-
-            VStack(spacing: 6) {
-                Text(project.name)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(MactermTheme.fg)
-                // A sentinel workspace (the scratch tabs) has no project
-                // directory to show, as the window's subtitle has none.
-                Text(Project.isSynthetic(project.id) ? "" : project.path)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(MactermTheme.fgMuted)
-                    .textSelection(.enabled)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(shortcuts, id: \.0) { action, label in
-                    HStack(spacing: 10) {
-                        Text(label)
-                            .font(.system(size: 12))
-                            .foregroundStyle(MactermTheme.fgMuted)
-                            .frame(width: 160, alignment: .leading)
-                        Text(shortcutLabel(for: action))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(MactermTheme.fgDim)
-                    }
-                }
-            }
-            .padding(.top, 4)
-
-            Spacer()
+        VStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
+        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
     }
 }
 
-struct WorkspaceView: View {
+/// The project screen (design 018): the panels of the arrangement on the
+/// lattice, centered while they fit, and scrolled when they are taller than
+/// the window. With no panel that draws, a native "No Panels".
+struct EmptyProjectView: View {
+    let project: Project
+
+    @Environment(AppState.self)
+    private var appState
+
+    var body: some View {
+        let screen = ProjectPanelGrid.screen(for: project, appState: appState)
+        GeometryReader { geometry in
+            if screen.placed.isEmpty {
+                // A `GeometryReader` puts its content at the top left, so
+                // the view fills the screen to be in its center (UI review 0919).
+                ContentUnavailableView {
+                    Label("No Panels", systemImage: "square.grid.2x2")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let layout = ProjectScreenGrid.layout(screen.placed, width: geometry.size.width)
+                ScrollView {
+                    ProjectPanelGrid(project: project, layout: layout, extensionPanels: screen.extensionPanels)
+                        .padding(ProjectScreenGrid.padding)
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .extensionPanelRuns(screen.running, for: project)
+    }
+}
+
+struct TabContentView: View {
     let project: Project
     @Environment(AppState.self)
     private var appState
@@ -1071,7 +1052,7 @@ struct WorkspaceView: View {
     @State
     private var draggedPaneID: UUID?
     /// The live drop resolution shared by the per-leaf pane targets and the
-    /// workspace-level tab target; the workspace overlay renders its preview.
+    /// tab-level target; the tab area's overlay renders its preview.
     @State
     private var dropResolution: TabDropResolution?
 
@@ -1088,7 +1069,7 @@ struct WorkspaceView: View {
                 // which claims the tab and brings the panes back.
                 MirroredTabNotice()
             } else {
-                workspace(tab)
+                tabContent(tab)
             }
         }
     }
@@ -1107,7 +1088,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder
-    private func workspace(_ tab: TerminalTab) -> some View {
+    private func tabContent(_ tab: TerminalTab) -> some View {
         let renderedNode = renderedNode(of: tab)
         SplitRootView(
             tabID: tab.id,
@@ -1130,16 +1111,14 @@ struct WorkspaceView: View {
             // real end through paneProcessExited, where a pinned tab's
             // last pane unloads the tab instead of closing it (#285).
             onClosePane: { paneID in appState.handleProcessExit(paneID, projectID: project.id) },
-            onCommandFinished: { paneID in
-                appState.markSeenIfActive(paneID: paneID, projectID: project.id)
-            },
             onAdaptiveBackgroundChange: { paneID, color in
                 appState.setAdaptiveBackgroundColor(color, paneID: paneID, projectID: project.id, windowID: windowState.id)
             },
-            onToggleZoom: { paneID in ModelWriter.paneZoom(tab, toggling: paneID) },
+            onToggleZoom: { paneID in appState.writer.paneZoom(tab: tab.id, pane: tab.zoomedPaneID == paneID ? nil : paneID) },
             paneDrop: dropContext(for: tab, renderedNode: renderedNode)
         )
         .environment(\.paneHost, .window(windowState.id))
+        .environment(\.modelWriter, appState.writer)
         // Pane grab-handle drags and sidebar tab drags are both captured
         // per leaf (see LeafDropDelegate for why there is no whole-area
         // target), sharing one resolution rendered here (#227). Uses
@@ -1147,7 +1126,7 @@ struct WorkspaceView: View {
         // one pane, so a drop should read as a local split of it, not of
         // the hidden layout.
         .overlay {
-            WorkspaceDropPreview(resolution: dropResolution)
+            TabDropPreview(resolution: dropResolution)
         }
         .onPreferenceChange(DraggingPaneKey.self) { value in
             MainActor.assumeIsolated {
@@ -1183,8 +1162,10 @@ struct WorkspaceView: View {
             draggedPaneID: draggedPaneID,
             renderedTabID: tab.id,
             onMovePane: { paneID, target in
-                if ModelWriter.paneMove(tab, paneID: paneID, to: target) {
-                    appState.saveWorkspaces()
+                if let projectID = appState.model.projectID(ofTab: tab.id),
+                   appState.writer.paneMove(paneID, in: tab, projectID: projectID, to: target)
+                {
+                    appState.persistState()
                 }
             },
             onMergeTab: { movable, target in
@@ -1220,10 +1201,12 @@ struct ModePill: View {
     let title: String
     let systemImage: String
     let help: String
+    /// See `PanePill.peeksOnChange`.
+    var peeksOnChange = false
     let action: () -> Void
 
     var body: some View {
-        PanePill(title: title, action: action) { Image(systemName: systemImage) }
+        PanePill(title: title, peeksOnChange: peeksOnChange, action: action) { Image(systemName: systemImage) }
             .help(help)
     }
 }
@@ -1232,32 +1215,86 @@ struct ModePill: View {
 /// corner as `ModePill`. It takes no clicks.
 struct StatusPill<Icon: View>: View {
     let title: String
+    /// See `PanePill.showsTitle`.
+    var showsTitle = false
+    var accessibilityLabel: String?
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
-        PanePill(title: title, icon: icon)
+        PanePill(
+            title: title,
+            showsTitle: showsTitle,
+            accessibilityLabel: accessibilityLabel,
+            icon: icon
+        )
     }
 }
 
 /// The one chrome of every badge in a pane's corner, so that all of them
-/// have the same height, font, padding and corner: the native glass capsule
-/// button on macOS 26, below that the flat badge in the theme colors. With
-/// no action, the pill takes no clicks.
+/// have the same height, font, padding and corner: a native glass capsule on
+/// macOS 26, below that the flat capsule in system colors. With no action,
+/// the pill takes no clicks.
 ///
-/// At rest the pill shows its icon only. The pointer on the pill reveals the
+/// At rest the pill shows its icon only, and it is a circle (Ethan, issue
+/// 0879): the icon is in a square of `iconSide`, with `restInset` on each
+/// side. The pill is not the `.glass` button style, because that style puts
+/// 10 pt of padding at each end of a capsule and 3 pt at its top and bottom,
+/// and has no way to change them. The pointer on the pill reveals the
 /// title: the pill widens on the curve of `PaletteMotion`, and the badges
 /// beside it move with it. With Reduce Motion, the change has no animation.
 /// The hover comes from `RowHoverTracker`, an AppKit tracking area. The
 /// pane's view gets every hit test under the row, and the status pills get
 /// none.
+///
+/// With `peeksOnChange`, a new title opens the pill for `peekDuration`, so
+/// that a pill that shows its icon only also shows the change. The first
+/// title of a pill is not a change.
+///
+/// With `showsTitle`, the pill is always open: the program status pill.
+/// A title longer than `maxTitleWidth`, or than the room in the pane, ends
+/// in an ellipsis.
+///
+/// An open pill does not get narrower (`heldTitles`). The row is aligned to
+/// the trailing edge, so a narrower pill moves out from under the pointer,
+/// and then the pill closes.
 struct PanePill<Icon: View>: View {
-    /// The least height of every pill's content: the tallest icon. The
-    /// glass button sizes to its label, and the icons have different heights.
-    /// It is also the least width of the icon. A wider icon makes a wider
-    /// pill.
-    static var contentHeight: CGFloat { 15 }
+    /// The side of the square that holds the icon: the widest icon of a
+    /// pill at rest (`eye`, 17 pt). Every pill at rest therefore has the
+    /// same size, whichever icon or spinner it shows. A wider icon makes a
+    /// wider pill.
+    static var iconSide: CGFloat { 17 }
+
+    /// The padding on each side of a pill at rest, and at the top and bottom
+    /// of every pill. A pill at rest is 25 pt by 25 pt.
+    static var restInset: CGFloat { 4 }
+
+    /// The padding at each end of a pill that shows its title.
+    static var titleInset: CGFloat { 10 }
+
+    /// The font of the title: the font of a small glass button on macOS 26,
+    /// below that the flat badge's medium weight.
+    static var font: Font {
+        if #available(macOS 26.0, *), WindowAppearance.glassSupported {
+            .system(size: 11)
+        } else {
+            .system(size: 11, weight: .medium)
+        }
+    }
+
+    /// The widest that a title gets. A longer program message ends in an
+    /// ellipsis.
+    static var maxTitleWidth: CGFloat { 280 }
 
     let title: String
+    /// The pill always shows its title (the program status pill, Ethan,
+    /// ui-review 0766). It does not open or close.
+    var showsTitle = false
+    /// A new title opens the pill for `peekDuration` (the copy mode pill).
+    /// The remote-link pill does not peek: its title changes two times at
+    /// each try while a host is down.
+    var peeksOnChange = false
+    /// What VoiceOver reads. nil: the title.
+    var accessibilityLabel: String?
     var action: (() -> Void)?
     @ViewBuilder let icon: () -> Icon
 
@@ -1267,61 +1304,123 @@ struct PanePill<Icon: View>: View {
     /// and close.
     static var closeDelay: Duration { .milliseconds(150) }
 
-    @State private var isRevealed = false
+    /// The time that a new title keeps the pill open: enough to read a
+    /// short title. The UI review sets the final value.
+    static var peekDuration: Duration { .milliseconds(1500) }
+
+    /// The pointer is on the pill (after `closeDelay` for an exit).
+    @State private var isHovered = false
+    /// A new title keeps the pill open for `peekDuration`.
+    @State private var isPeeking = false
     @State private var closeTask: Task<Void, Never>?
+    @State private var peekTask: Task<Void, Never>?
+    /// The titles that the open pill showed before its title changed. The
+    /// open pill keeps the width of the widest of them until it closes.
+    @State private var heldTitles: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if #available(macOS 26.0, *), WindowAppearance.glassSupported {
-                Button(action: action ?? {}) { label }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                Button(action: action ?? {}) {
+                    label
+                        .font(Self.font)
+                        .contentShape([.interaction, .focusEffect], Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(action != nil), in: .capsule)
             } else {
                 Button(action: action ?? {}) {
                     label
+                        .font(Self.font)
                         .modifier(FlatPillChrome())
-                        .contentShape(Rectangle())
+                        .contentShape([.interaction, .focusEffect], Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
+        // `onChange` does not run for the first title of the pill.
+        .onChange(of: title) { old, _ in
+            // A pill that never closes would hold its widest title for good.
+            if isRevealed, !showsTitle, !heldTitles.contains(old) { heldTitles.append(old) }
+            if peeksOnChange { peek() }
+        }
+        .onDisappear {
+            peekTask?.cancel()
+            closeTask?.cancel()
+        }
         .allowsHitTesting(action != nil)
         .focusable(action != nil)
         .accessibilityRemoveTraits(action == nil ? .isButton : [])
-        .background(RowHoverTracker(isHovered: revealBinding))
+        .background {
+            // A pill that always shows its title has no hover.
+            if !showsTitle { RowHoverTracker(isHovered: revealBinding) }
+        }
     }
 
     private var label: some View {
-        PanePillLabel(title: title, reveal: isRevealed ? 1 : 0, icon: icon)
-            .frame(minHeight: Self.contentHeight)
+        PanePillLabel(
+            title: title,
+            heldTitles: heldTitles,
+            reveal: isRevealed ? 1 : 0,
+            accessibilityLabel: accessibilityLabel,
+            icon: icon
+        )
+        // A change of the reveal animates the padding in the same
+        // transaction as the width of the title.
+        .padding(.horizontal, isRevealed ? Self.titleInset : Self.restInset)
+        .padding(.vertical, Self.restInset)
+    }
+
+    private var isRevealed: Bool {
+        showsTitle || isHovered || isPeeking
+    }
+
+    private func peek() {
+        peekTask?.cancel()
+        setReveal { isPeeking = true }
+        peekTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.peekDuration)
+            guard !Task.isCancelled else { return }
+            setReveal { isPeeking = false }
+        }
     }
 
     /// A change of the hover runs in one transaction. The row then moves the
     /// other badges on the same curve as this pill.
     private var revealBinding: Binding<Bool> {
         Binding(
-            get: { isRevealed },
+            get: { isHovered },
             set: { hovering in
                 closeTask?.cancel()
                 closeTask = nil
                 if hovering {
-                    reveal(true)
+                    setReveal { isHovered = true }
                 } else {
                     closeTask = Task { @MainActor in
                         try? await Task.sleep(for: Self.closeDelay)
                         guard !Task.isCancelled else { return }
-                        reveal(false)
+                        setReveal { isHovered = false }
                     }
                 }
             }
         )
     }
 
-    private func reveal(_ open: Bool) {
-        guard isRevealed != open else { return }
-        withAnimation(reduceMotion ? nil : PaletteMotion.animation) { isRevealed = open }
+    /// Runs a change of the hover or the peek in one animated transaction.
+    /// The held titles go after the close. If they went at its start, the
+    /// pill would get narrower in one frame.
+    private func setReveal(_ change: () -> Void) {
+        guard !reduceMotion else {
+            change()
+            if !isRevealed { heldTitles = [] }
+            return
+        }
+        withAnimation(PaletteMotion.animation) {
+            change()
+        } completion: {
+            if !isRevealed { heldTitles = [] }
+        }
     }
 }
 
@@ -1330,29 +1429,40 @@ struct PanePill<Icon: View>: View {
 /// the pill and the fade of the title, with no view that comes and goes.
 struct PanePillLabel<Icon: View>: View {
     let title: String
+    /// Earlier titles of an open pill. See `PanePill.heldTitles`.
+    var heldTitles: [String] = []
     let reveal: CGFloat
+    /// What VoiceOver reads. nil: the title.
+    var accessibilityLabel: String?
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
         RevealLayout(reveal: reveal) {
-            icon().frame(minWidth: PanePill<Icon>.contentHeight)
-            // An animated change of the title morphs the text in place.
-            Text(title).contentTransition(.interpolate)
-                .lineLimit(1)
-                .fixedSize()
-                .opacity(reveal)
+            icon().frame(minWidth: PanePill<Icon>.iconSide, minHeight: PanePill<Icon>.iconSide)
+            ZStack(alignment: .leading) {
+                // Hidden, so that the title keeps the width of the widest.
+                ForEach(heldTitles, id: \.self) { Text($0).hidden() }
+                // An animated change of the title morphs the text in place.
+                Text(title).contentTransition(.interpolate)
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            // The layout gives the title its room when it places it, so a
+            // long title ends in an ellipsis.
+            .frame(maxWidth: PanePill<Icon>.maxTitleWidth, alignment: .leading)
+            .opacity(reveal)
         }
         .clipped()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
+        .accessibilityLabel(Text(accessibilityLabel ?? title))
     }
 }
 
 /// Puts its first subview (the icon) at the leading edge and its second (the
 /// title) after it. Its width is the icon plus `reveal` of the title, and
-/// not more than the proposed width (a narrow pane clips the title). It is
-/// never less than the icon. `Layout` is `Animatable`: `reveal` interpolates
-/// frame by frame.
+/// not more than the proposed width (a narrow pane cuts the title with an
+/// ellipsis). It is never less than the icon. `Layout` is `Animatable`:
+/// `reveal` interpolates frame by frame.
 private struct RevealLayout: Layout {
     var reveal: CGFloat
     var spacing: CGFloat = 4
@@ -1365,7 +1475,7 @@ private struct RevealLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         guard subviews.count == 2 else { return .zero }
         let icon = subviews[0].sizeThatFits(.unspecified)
-        let title = subviews[1].sizeThatFits(.unspecified)
+        let title = titleSize(proposal: proposal, icon: icon, subviews: subviews)
         let width = icon.width + (spacing + title.width) * reveal
         return CGSize(
             width: min(width, max(icon.width, proposal.width ?? .infinity)),
@@ -1373,10 +1483,10 @@ private struct RevealLayout: Layout {
         )
     }
 
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         guard subviews.count == 2 else { return }
         let icon = subviews[0].sizeThatFits(.unspecified)
-        let title = subviews[1].sizeThatFits(.unspecified)
+        let title = titleSize(proposal: proposal, icon: icon, subviews: subviews)
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: bounds.midY),
             anchor: .leading,
@@ -1388,23 +1498,27 @@ private struct RevealLayout: Layout {
             proposal: ProposedViewSize(title)
         )
     }
+
+    /// The title's own width, or the room after the icon when that is less.
+    private func titleSize(proposal: ProposedViewSize, icon: CGSize, subviews: Subviews) -> CGSize {
+        let ideal = subviews[1].sizeThatFits(.unspecified)
+        guard let width = proposal.width else { return ideal }
+        let room = max(0, width - icon.width - spacing)
+        return CGSize(width: min(ideal.width, room), height: ideal.height)
+    }
 }
 
-/// The flat chrome of a pill below macOS 26, in the theme colors.
+/// The flat chrome of a pill below macOS 26, in system colors. The pill is
+/// over terminal text, so its fill is a material. The pill gives the font
+/// and the padding.
 private struct FlatPillChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(MactermTheme.fg)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .foregroundStyle(.primary)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(MactermTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(MactermTheme.border, lineWidth: 1)
-                    )
+                Capsule()
+                    .fill(.regularMaterial)
+                    .overlay(Capsule().stroke(Color(nsColor: .separatorColor), lineWidth: 1))
             )
     }
 }
@@ -1427,6 +1541,8 @@ private struct WindowStyler: NSViewRepresentable {
     /// Whether the red close button should hide the window rather than close
     /// it — the app's one close policy (`AppDelegate.hidesInsteadOfClosing`).
     var shouldHideOnClose: (NSWindow) -> Bool = { _ in true }
+    /// The red close button hid the window in place of a close.
+    var onWindowHidden: (NSWindow) -> Void = { _ in }
     /// The window moved or resized — what `AppState` records as the frame the
     /// next launch reopens it at (#496).
     var onWindowFrameChanged: (NSWindow) -> Void = { _ in }
@@ -1466,6 +1582,7 @@ private struct WindowStyler: NSViewRepresentable {
         coordinator.observe(window: window)
         coordinator.onWindowBecameKey = onWindowBecameKey
         coordinator.shouldHideOnClose = shouldHideOnClose
+        coordinator.onWindowHidden = onWindowHidden
         coordinator.onWindowFrameChanged = onWindowFrameChanged
         onWindowAttached(window)
         // Record the frame it attached at (or was just restored to), so a
@@ -1534,6 +1651,7 @@ private struct WindowStyler: NSViewRepresentable {
 
         var onWindowBecameKey: (NSWindow) -> Void = { _ in }
         var shouldHideOnClose: (NSWindow) -> Bool = { _ in true }
+        var onWindowHidden: (NSWindow) -> Void = { _ in }
         var onWindowFrameChanged: (NSWindow) -> Void = { _ in }
 
         func windowDidResize(_ notification: Notification) {
@@ -1588,6 +1706,7 @@ private struct WindowStyler: NSViewRepresentable {
             // really closes, exactly as ⌘⇧W does. Hiding a second window made
             // it a zombie — see `AppDelegate.hidesInsteadOfClosing`.
             guard shouldHideOnClose(sender) else { return true }
+            onWindowHidden(sender)
             sender.orderOut(nil)
             return false
         }

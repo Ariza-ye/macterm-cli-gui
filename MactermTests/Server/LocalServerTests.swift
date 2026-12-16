@@ -59,7 +59,7 @@ struct LocalServerTests {
     }
 
     @Test
-    func a_session_is_created_reports_its_exit_and_is_killed() async throws {
+    func a_session_is_created_reports_its_exit_and_ends_after_an_info_reads_it() async throws {
         try await withServer { server in
             let connection = try await server.connect()
             defer { connection.close() }
@@ -78,9 +78,12 @@ struct LocalServerTests {
             #expect(info.state == .exited)
             #expect(info.code == 3)
 
-            _ = try await connection.call(MactermProtocol.SessionKill.self, .init(id: id))
-            let sessions = try await connection.call(MactermProtocol.SessionList.self, .init()).sessions
-            #expect(sessions.isEmpty)
+            // The info read the status: the server ends the session.
+            let deadline = Date().addingTimeInterval(5)
+            while try await !connection.call(MactermProtocol.SessionList.self, .init()).sessions.isEmpty, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(try await connection.call(MactermProtocol.SessionList.self, .init()).sessions.isEmpty)
             await #expect(throws: ProtocolControlError.self) {
                 try await connection.call(MactermProtocol.SessionInfo.self, .init(id: id))
             }
@@ -129,7 +132,7 @@ struct LocalServerTests {
     // MARK: - The rule for an older server
 
     private let server = LocalServer(
-        executable: URL(fileURLWithPath: "/Applications/Macterm.app/Contents/Resources/zmx/zmx"),
+        executable: URL(fileURLWithPath: "/Applications/Macterm.app/Contents/Resources/bin/macterm"),
         directory: URL(fileURLWithPath: "/tmp/run"),
         buildTag: "abc"
     )
@@ -150,7 +153,7 @@ struct LocalServerTests {
         let other = hello(key: "old")
         #expect(server.shouldReplace(other, executable: .path(server.executable.path)))
         #expect(server.shouldReplace(other, executable: .gone))
-        #expect(!server.shouldReplace(other, executable: .path("/Applications/Macterm Debug.app/Contents/Resources/zmx/zmx")))
+        #expect(!server.shouldReplace(other, executable: .path("/Applications/Macterm Debug.app/Contents/Resources/bin/macterm")))
         #expect(!server.shouldReplace(other, executable: .unknown))
         #expect(!server.shouldReplace(hello(key: "abc"), executable: .gone))
 
@@ -189,7 +192,7 @@ struct LocalServerTests {
     /// A server of the bundled build in a new runtime directory. The
     /// directory is short: a socket path has at most 103 bytes.
     private func withServer(_ body: (LocalServer) async throws -> Void) async throws {
-        let bundled = try #require(LocalServer.bundled, "zmx/zmx missing from the built bundle. Run `mise run setup`.")
+        let bundled = try #require(LocalServer.bundled, "bin/macterm missing from the built bundle. Run `mise run setup`.")
         let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appending(path: "mt-\(UInt32.random(in: 0 ... .max))", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

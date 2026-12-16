@@ -149,7 +149,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     var canHibernateSurface: Bool {
         guard surface != nil, !isDestroyed, !sessionEnded else { return false }
         guard !passwordInput, !detectedPasswordInput, !hasMarkedText() else { return false }
-        return channelRuntime?.canHibernate() == true
+        return channelRuntime != nil && owningPane?.sessionLink.canHibernate == true
     }
 
     /// The channel that feeds this surface, when it runs from one
@@ -171,6 +171,25 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         }
     }
 
+    /// Whether the pane's session sends the facts of this surface's output
+    /// (marks, folder, bell). Then libghostty's callbacks for them do
+    /// nothing here: the pane hears the session once (`Pane.receiveLinkEvent`).
+    /// False with no session, and for a plain ssh shell: it has no session
+    /// and runs in one surface.
+    var sessionSendsFacts: Bool {
+        guard let host = channelRuntime?.host, let link = host.link else { return false }
+        return link.showsPlainShell(in: host) == nil
+    }
+
+    /// Whether libghostty's OSC 9 and OSC 777 notification posts for the
+    /// pane from this surface. Not when the session sends `notification`.
+    /// A session of an older build sends none: then only the surface of the
+    /// channel that the link reads posts, so the pane posts each one once.
+    var postsOwnNotifications: Bool {
+        guard sessionSendsFacts, let host = channelRuntime?.host, let link = host.link else { return true }
+        return !host.sessionSendsNotifications && link.readsMessages(from: host)
+    }
+
     /// The pane's session ended (its shell exited, or it is gone). Set on the
     /// main actor before `onProcessExit` runs.
     var sessionEnded = false
@@ -181,31 +200,23 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// `ghostty_surface_new`. Retained here and freed in `destroySurface`.
     nonisolated(unsafe) private var configCStrings: [UnsafeMutablePointer<CChar>] = []
 
-    /// Fires on each OSC title with the reported string. Whether the string
-    /// is *used* for naming is the pane's call (`Pane.receiveReportedTitle`
-    /// gates on the foreground process); every arrival also marks a command
-    /// boundary that drives a foreground-process refresh.
+    /// Fires on each OSC title with the reported string: the session's
+    /// `title` message, or libghostty's for a surface with no session.
+    /// Whether the string is *used* for naming is the pane's call
+    /// (`Pane.receiveReportedTitle` gates on the session's foreground).
     var onTitleChange: ((String) -> Void)?
 
     /// Deliver a title reported by libghostty (OSC 0/2 / `SET_TITLE`).
-    /// Called by `GhosttyCallbacks`.
+    /// Called by `GhosttyCallbacks`. A surface that runs from a channel
+    /// takes the session's title, which the session coalesces.
     func surfaceDidReportTitle(_ title: String) {
+        guard channelRuntime == nil else { return }
         onTitleChange?(title)
     }
 
-    func surfaceDidReportProgress(_ report: TerminalProgressReport) {
-        switch report {
-        case .running: onProgressStarted?()
-        case .ended,
-             .failed: onProgressFinished?()
-        }
-    }
-
     func surfaceDidUpdateScrollbar(total: UInt64, offset: UInt64, len: UInt64) {
-        // Renderer-driven, so it's suppressed while occluded — it feeds only the
-        // overlay scrollbar UI, never activity detection. Activity comes solely
-        // from the occlusion-independent `surfaceDidOutputActivity` heartbeat,
-        // which also carries row growth.
+        // Renderer-driven, so it's suppressed while occluded. It feeds only the
+        // overlay scrollbar UI.
         lastScrollbarSnapshot = ScrollbarSnapshot(total: total, offset: offset, len: len)
         onScrollbarUpdate?(total, offset, len)
     }
@@ -243,7 +254,8 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// A remote pane whose connection is lost: the surface takes the config
     /// with the disabled cursor (`GhosttyApp.config(disabledCursor:)`), so
     /// that the cursor says the pane takes no input. Set from the pane
-    /// (`Pane.isRemoteLinkLost`) by `TerminalSurface`.
+    /// (`Pane.looksRemoteLinkLost`: lost, or on a quiet roaming link) by
+    /// `TerminalSurface`.
     var isCursorDisabled = false {
         didSet {
             guard isCursorDisabled != oldValue else { return }
@@ -302,9 +314,8 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// (`GHOSTTY_ACTION_OUTPUT_ACTIVITY`, wired separately in
     /// `GhosttyCallbacks`). Unlike `surfaceDidUpdateScrollbar`, this fires
     /// regardless of occlusion — the renderer doesn't need to be running —
-    /// so it also reaches background/occluded panes. Growth-vs-keepalive
-    /// decisions belong to `TerminalExecutionTracker.markOutputActivity`, not
-    /// here; this method forwards only the total row count that decision needs.
+    /// so it also reaches background/occluded panes. It feeds the adaptive
+    /// chrome and the password monitor, not the run state.
     func surfaceDidOutputActivity(total: UInt64, offset _: UInt64, len _: UInt64) {
         onOutputActivity?(total)
     }
@@ -370,16 +381,16 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// empty/whitespace clipboard or a remapped Command-V binding.
     func surfaceDidPasteText(_ text: String) {
         PasswordPromptMonitor.shared.viewDidPaste(self, text: text)
-        recordCommandInput(text)
-        if TerminalCommandSubmission.textContainsNewline(text),
-           TerminalCommandSubmission.textContainsContent(text)
-        {
-            preserveProgrammaticCommandInput(text)
-        }
     }
 
     var onFocus: (() -> Void)?
     var onInteraction: (() -> Void)?
+    /// A modifier key alone went down or up while the view had the focus.
+    /// It is not input to the pane. The ⌘ of the chord that opens the
+    /// palette comes here, and it must not collapse the sidebar's set of
+    /// rows before the palette records its target. `onInteraction`
+    /// collapses the set, so this key does not call it.
+    var onModifierKeys: (() -> Void)?
     /// The session's `lead` message: whether this client leads (its size is
     /// the pty's), or nil when the channel ended. `PaneSurface` keeps it.
     var onLead: ((Bool?) -> Void)?
@@ -387,23 +398,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// leadership claim can be sent (`sendLeadershipClaim` refuses before it).
     var onSurfaceSized: (() -> Void)?
     private var hasReportedSurfaceSize = false
-    /// Bool is best-effort evidence that the submitted prompt contained text.
-    ///
-    /// CALL ORDER: every path that reports a submission fires `onInteraction`
-    /// FIRST. `Pane.recordUserInteraction` clears the tracker's in-place start
-    /// arming that `recordCommandSubmission` then sets, so the reverse order
-    /// silently disarms the agent path. Keep the two calls in this order.
-    var onCommandSubmitted: ((Bool) -> Void)?
-    /// The text that `sendText` submitted, for the length of its
-    /// `onCommandSubmitted` call; nil for a Return that the user typed. Its
-    /// echo may not be on the screen yet, so project memory reads the
-    /// command from here, and from the screen only for a typed Return.
-    private(set) var submittedText: String?
-    /// Whether a programmatic payload's content evidence may be carried past
-    /// the submission that consumed it — true only for a raw-mode agent
-    /// foreground, where a bracketed paste can leave it unsubmitted. See
-    /// `preserveProgrammaticCommandInput`.
-    var canCarryCommandInput: (() -> Bool)?
     /// Whether a key event matching a passthrough-flagged binding should reach
     /// the program instead of being claimed as an app shortcut. Injected rather
     /// than computed here because the decision needs the PANE: a zmx-wrapped
@@ -413,7 +407,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// The bundled CLI, which runs a wrapped start command
     /// (`PaneStartCommand.Mode.wrapped`). nil when the bundle has none.
     static var bundledCLI: String? {
-        guard let cli = Bundle.main.resourceURL?.appendingPathComponent("bin/macterm").path,
+        guard let cli = LocalServer.bundledExecutable?.path,
               FileManager.default.isExecutableFile(atPath: cli)
         else { return nil }
         return cli
@@ -427,9 +421,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     var onSplitRequest: ((SplitDirection, SplitPosition) -> Void)?
     var onZoomRequest: (() -> Void)?
     var isZoomed: Bool = false
-    /// The tab shows more than one pane, so a pinch out can zoom this one.
-    var isSplit = false
-    private var pinchZoom = PinchZoomGesture()
     var onSearchStart: ((String?) -> Void)?
     var onSearchEnd: (() -> Void)?
     var onSearchTotal: ((Int?) -> Void)?
@@ -438,14 +429,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// Exit code (-1 unknown), duration in ns, and the command as typed
     /// at the prompt when libghostty has it (fork patch 0019), else nil.
     var onCommandFinished: ((Int16, UInt64, String?) -> Void)?
-    var onProgressStarted: (() -> Void)?
-    /// A progress report ended the run (`TerminalProgressReport`): REMOVE,
-    /// PAUSE or ERROR. The session says whether it failed (`Pane.attention`).
-    var onProgressFinished: (() -> Void)?
-    /// A run ended (`onCommandFinished` or `onProgressFinished`), after the
-    /// pane recorded it. The window that draws the pane sets it, to mark the
-    /// pane seen when the user looks at it.
-    var onRunEnded: (() -> Void)?
     var onTerminalRender: (() -> Void)?
     var onBackgroundColorChange: ((NSColor) -> Void)?
     var onAdaptiveBackgroundChange: ((NSColor?) -> Void)?
@@ -458,14 +441,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// current total row count. Occlusion-independent — see
     /// `surfaceDidOutputActivity`.
     var onOutputActivity: ((UInt64) -> Void)?
-    /// A snapshot of the pane's session starts (true) or ends (false).
-    var onSnapshotMark: ((Bool) -> Void)?
-    /// The host's session reports the pane's foreground (`PaneChannelEvent`).
-    var onRemoteForeground: ((RemoteForeground) -> Void)?
-    /// The host's session reports how the pane's pty reads input.
-    var onRemoteTtyMode: ((TerminalLineMode) -> Void)?
-    /// The session's attention flags (`PaneSessionHost.paneAttention`).
-    var onAttention: ((MactermProtocol.Attention) -> Void)?
     /// The link URL under the mouse (`GHOSTTY_ACTION_MOUSE_OVER_LINK`), nil
     /// when the pointer leaves it. Drives the pane's hover-URL banner.
     var onLinkHover: ((String?) -> Void)?
@@ -552,8 +527,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     }
 
     private var lastScrollbarSnapshot: ScrollbarSnapshot?
-    private var commandSubmissionEvidence = TerminalCommandSubmission.Evidence()
-    private var commandSubmissionEvidenceReset: DispatchWorkItem?
 
     /// The most recent `GHOSTTY_ACTION_SCROLLBAR` values (`total`/`offset`/`len`
     /// rows), or nil before the first scrollbar update. Read-only introspection
@@ -593,6 +566,10 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     private(set) lazy var copyMode = CopyModeController { [weak self] action in
         self?.sendBindingAction(action)
     }
+
+    /// The zoom of the pane's picture: a pinch scales it, a two-finger
+    /// scroll pans it, and Reset Zoom ends it.
+    private(set) lazy var pictureZoom = PaneZoomController(view: self)
 
     /// The popover of Explain Output (`explainOutput`). Made on first use.
     var explainPopover: ExplainPopover {
@@ -727,7 +704,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         }
 
         // A remote pane runs from a channel on the host's link
-        // (`startRemoteChannel`). Without a server to ask (the unit-test
+        // (`prepareChannel`, through the pane's `PaneLink`). Without a server to ask (the unit-test
         // host) it keeps the fixed line below.
         let remoteChannel = remoteSpec != nil && SessionClient.liveBypass != .unitTestHost
         if remoteChannel {
@@ -845,10 +822,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
             return
         }
 
-        if channelLaunch != nil {
-            startChannel(surface: surface)
-            NotificationCenter.default.post(name: .zmxSessionsChanged, object: nil)
-        } else if remoteChannel {
+        if channelLaunch != nil || remoteChannel {
             startChannel(surface: surface)
         }
 
@@ -867,9 +841,11 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// An occluded surface — an off-screen tab parked in the `SurfaceIncubator`
     /// window, or a covered/minimized/hidden main window — parks its renderer's
     /// display link instead of drawing every frame. With many panes that idle
-    /// redraw is the dominant background CPU cost. The pty io thread keeps
-    /// running while occluded, so off-screen output stays current and the tab
-    /// is up to date the moment it's viewed.
+    /// redraw is the dominant background CPU cost. A local pane's output
+    /// keeps coming while occluded, so off-screen output stays current and
+    /// the tab is up to date the moment it's viewed. A remote pane's channel
+    /// pauses instead (`PaneInputRoute.setVisible`), and its session's
+    /// snapshot draws the screen when the pane shows again.
     ///
     /// The bool is "visible" (matches Ghostty's own `updateOcclusionState`):
     /// true when the surface's window reports `.visible`, false otherwise —
@@ -887,6 +863,10 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
             windowHasReportedOcclusion: window.map(WindowOcclusionReports.hasReported) ?? false
         )
         ghostty_surface_set_occlusion(surface, visible)
+        if let runtime = channelRuntime, runtime.visible != visible {
+            runtime.visible = visible
+            runtime.route.input.setVisible(visible)
+        }
     }
 
     /// Set while the animated split layout keeps this pane mounted but
@@ -927,9 +907,9 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     func destroySurface() {
         isDestroyed = true
         stopChannel()
-        clearCommandSubmissionEvidence()
         // The selection dies with the surface; the mode must not outlive it.
         copyMode.reset()
+        pictureZoom.surfaceDidEnd()
         // A composition in flight has nowhere left to commit — drop it before
         // the surface goes, so a reattached surface starts uncomposed rather
         // than inheriting a preedit that can never be resolved.
@@ -1052,9 +1032,11 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { pictureZoom.viewWillResize() }
         super.setFrameSize(newSize)
         if pendingSurfaceCreation { createSurface() }
         updateMetalLayerSize()
+        pictureZoom.viewDidResize()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -1088,6 +1070,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
             CATransaction.commit()
         }
         ghostty_surface_set_content_scale(surface, scale, scale)
+        pictureZoom.contentScaleDidChange(to: CGFloat(scale))
         applySurfaceSize(scaledSize)
     }
 
@@ -1199,6 +1182,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         guard agentPaneFocus == nil else { return false }
         let result = super.becomeFirstResponder()
         if result {
+            if let window { FocusRestoration.terminalTookKeys(in: window) }
             syncSurfaceFocus(true)
             if surface != nil { onFocus?() }
         }
@@ -1250,48 +1234,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
 
     // MARK: - Keyboard
 
-    private func recordCommandInput(_ text: String) {
-        commandSubmissionEvidenceReset?.cancel()
-        commandSubmissionEvidenceReset = nil
-        commandSubmissionEvidence.recordText(text)
-    }
-
-    private func consumeCommandSubmissionEvidence() -> Bool {
-        commandSubmissionEvidenceReset?.cancel()
-        commandSubmissionEvidenceReset = nil
-        return commandSubmissionEvidence.consume()
-    }
-
-    private func clearCommandSubmissionEvidence() {
-        commandSubmissionEvidenceReset?.cancel()
-        commandSubmissionEvidenceReset = nil
-        commandSubmissionEvidence.clear()
-    }
-
-    /// `sendText` may contain a newline that executes directly, or it may be
-    /// bracketed-pasted into a raw TUI and need a following encoded Return.
-    /// Preserve its content briefly for the latter without leaving stale
-    /// evidence behind indefinitely in the former.
-    ///
-    /// Gated on `canCarryCommandInput`, because the two cases are
-    /// indistinguishable from here and the evidence only ORs in — never clears
-    /// — so an unconditional carry makes a genuinely blank Return arriving
-    /// inside the window report content it doesn't have (a `pane run "…"`
-    /// immediately followed by a bare newline is enough). The carry is only
-    /// *needed* where a bracketed paste can swallow the newline, which is the
-    /// same agent-TUI foreground the in-place heuristic requires, so scoping it
-    /// there keeps the ambiguous window out of the ordinary shell case.
-    private func preserveProgrammaticCommandInput(_ text: String) {
-        guard canCarryCommandInput?() ?? false else { return }
-        commandSubmissionEvidence.recordText(text)
-        let reset = DispatchWorkItem { [weak self] in
-            self?.commandSubmissionEvidence.clear()
-            self?.commandSubmissionEvidenceReset = nil
-        }
-        commandSubmissionEvidenceReset = reset
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
-    }
-
     override func keyDown(with event: NSEvent) {
         guard agentPaneFocus == nil else { return }
         onInteraction?()
@@ -1310,13 +1252,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         if copyMode.isActive, copyMode.handle(CopyModeKey(event: event)) { return }
         let action: ghostty_input_action_e = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if TerminalCommandSubmission.clearsInputEvidence(
-            keyCode: event.keyCode,
-            hasControl: flags.contains(.control),
-            hasCommand: flags.contains(.command)
-        ) {
-            clearCommandSubmissionEvidence()
-        }
 
         if flags.contains(.control), !flags.contains(.command), !flags.contains(.option), !hasMarkedText() {
             if isAppShortcut(event) { return }
@@ -1385,7 +1320,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         // here even though this specific text is finalized). Without this,
         // Korean / Japanese / Chinese input drops every committed character.
         // The text itself carries no composing flag since it's already final.
-        var forwarded = false
         if !keyTextAccumulator.isEmpty {
             var commitKE = ke
             commitKE.composing = false
@@ -1393,10 +1327,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
                 text.withCString { commitKE.text = $0
                     _ = ghostty_surface_key(surface, commitKE)
                 }
-                if TerminalCommandSubmission.shouldRecordLiteralText(hasOption: flags.contains(.option)) {
-                    recordCommandInput(text)
-                }
-                forwarded = true
             }
         } else if !hasMarkedText() {
             let text = filterSpecial(event.characters ?? "")
@@ -1404,15 +1334,11 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
                 text.withCString { ke.text = $0
                     _ = ghostty_surface_key(surface, ke)
                 }
-                if TerminalCommandSubmission.shouldRecordLiteralText(hasOption: flags.contains(.option)) {
-                    recordCommandInput(text)
-                }
             } else {
                 ke.consumed_mods = GHOSTTY_MODS_NONE
                 ke.text = nil
                 _ = ghostty_surface_key(surface, ke)
             }
-            forwarded = true
         }
 
         // What the password capture sees is what went to the tty: the IME's
@@ -1435,18 +1361,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
             }
             PasswordPromptMonitor.shared.viewDidType(self, input: typed)
         }
-
-        let userModifiers: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
-        if forwarded,
-           TerminalCommandSubmission.isReturn(
-               keyCode: event.keyCode,
-               isRepeat: event.isARepeat,
-               hasMarkedText: hadMarkedText || hasMarkedText(),
-               hasUserModifiers: !flags.isDisjoint(with: userModifiers)
-           )
-        {
-            onCommandSubmitted?(consumeCommandSubmissionEvidence())
-        }
     }
 
     override func doCommand(by selector: Selector) {}
@@ -1463,7 +1377,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        onInteraction?()
+        onModifierKeys?()
         guard let surface else { return }
         var ke = buildKeyEvent(from: event, action: isFlagPress(event) ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE)
         ke.text = nil
@@ -1482,13 +1396,6 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         guard event.type == .keyDown, let surface else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command) || flags.contains(.control) || flags.contains(.option) else { return false }
-        if TerminalCommandSubmission.clearsInputEvidence(
-            keyCode: event.keyCode,
-            hasControl: flags.contains(.control),
-            hasCommand: flags.contains(.command)
-        ) {
-            clearCommandSubmissionEvidence()
-        }
         var ke = buildKeyEvent(from: event, action: event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS)
         func performIfBinding(_ ke: ghostty_input_key_s) -> Bool {
             guard ghostty_surface_key_is_binding(surface, ke, nil) else { return false }
@@ -1670,11 +1577,19 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
     /// Look Up (force click, ⌃⌘D, a three-finger tap): the dictionary popover
     /// for the word under the pointer, drawn in the terminal's font.
     override func quickLook(with event: NSEvent) {
-        guard let surface else { return super.quickLook(with: event) }
+        guard let target = quickLookTarget() else { return super.quickLook(with: event) }
+        showDefinition(for: target.text, at: target.origin)
+    }
+
+    /// The word under the pointer in the terminal's font, and the point that
+    /// the popover of Look Up points at: the left end of the word's
+    /// baseline, in view coordinates. nil when there is no word.
+    func quickLookTarget() -> (text: NSAttributedString, origin: NSPoint)? {
+        guard let surface else { return nil }
         var text = ghostty_text_s()
-        guard ghostty_surface_quicklook_word(surface, &text) else { return super.quickLook(with: event) }
+        guard ghostty_surface_quicklook_word(surface, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
-        guard text.text_len > 0 else { return super.quickLook(with: event) }
+        guard text.text_len > 0 else { return nil }
         var attributes: [NSAttributedString.Key: Any] = [:]
         if let fontRaw = ghostty_surface_quicklook_font(surface) {
             // A +1 copy: the dictionary keeps its own reference.
@@ -1684,7 +1599,7 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         }
         // libghostty's origin is top-left, AppKit's bottom-left.
         let origin = NSPoint(x: text.tl_px_x, y: bounds.height - text.tl_px_y)
-        showDefinition(for: NSAttributedString(string: String(cString: text.text), attributes: attributes), at: origin)
+        return (NSAttributedString(string: String(cString: text.text), attributes: attributes), origin)
     }
 
     /// NSEvent.buttonNumber → libghostty button, mirroring the Ghostty mac
@@ -1707,21 +1622,34 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
         }
     }
 
-    /// A pinch out zooms this pane, and a pinch in unzooms it: the path of
-    /// the context menu's Zoom Pane. The pane under the pointer gets the
-    /// event, so it takes focus first.
+    /// A pinch scales the picture of the pane under the pointer
+    /// (`PaneZoomController`). It never changes the tile zoom (Zoom Pane):
+    /// one gesture has one action. libghostty reads no magnify event. The
+    /// pane takes focus at the start of the pinch, so that Reset Zoom acts
+    /// on it.
     override func magnify(with event: NSEvent) {
-        guard let direction = pinchZoom.track(phase: event.phase, magnification: event.magnification),
-              PinchZoomGesture.togglesZoom(direction, isZoomed: isZoomed, isSplit: isSplit)
-        else { return super.magnify(with: event) }
+        guard surface != nil else { return super.magnify(with: event) }
         onInteraction?()
-        if direction == .outward { window?.makeFirstResponder(self) }
-        onZoomRequest?()
+        if event.phase.contains(.began) || event.phase.isEmpty { window?.makeFirstResponder(self) }
+        let phase: PaneZoomController.PinchPhase = if event.phase.isEmpty {
+            .unphased
+        } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            .ended
+        } else {
+            .moves
+        }
+        pictureZoom.pinch(by: event.magnification, at: mousePoint(from: event), phase: phase)
     }
 
+    /// While the picture is zoomed, a two-finger scroll pans it first, and
+    /// scrolls the terminal only with what the pan cannot take at its edge.
+    /// A wheel that is not precise always scrolls.
     override func scrollWheel(with event: NSEvent) {
         onInteraction?()
-        forwardScrollWheel(event)
+        guard pictureZoom.isZoomed, event.hasPreciseScrollingDeltas else { return forwardScrollWheel(event) }
+        let leftover = pictureZoom.pan(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+        guard leftover != .zero else { return }
+        forwardScrollWheel(event, deltaX: leftover.width, deltaY: leftover.height)
     }
 
     /// Mirror of the core's scroll accumulator. See `ScrollbarSurface`.
@@ -1818,7 +1746,18 @@ final class GhosttyTerminalNSView: NSView, ScrollbarSurface {
             zoom.target = self
             menu.addItem(zoom)
         }
+        if pictureZoom.isZoomed {
+            if onZoomRequest == nil { menu.addItem(.separator()) }
+            let reset = NSMenuItem(title: String(localized: "Reset Zoom"), action: #selector(handleResetZoom), keyEquivalent: "")
+            reset.target = self
+            menu.addItem(reset)
+        }
         return menu
+    }
+
+    @objc
+    private func handleResetZoom() {
+        pictureZoom.reset()
     }
 
     @objc
@@ -2087,32 +2026,23 @@ extension GhosttyTerminalNSView {
     @discardableResult
     func sendText(_ text: String) -> Bool {
         guard let surface, !text.isEmpty else { return false }
-        // Same liveness signal a keystroke sends (execution tracking + poll
-        // resume), so an injected command updates the tab title promptly.
+        // Same liveness signal a keystroke sends (poll resume, seen), so an
+        // injected command updates the tab title promptly.
         onInteraction?()
         // Text a program reads at a password prompt is the password, whoever
-        // typed it — the e2e suite answers prompts this way.
+        // typed it — the e2e suite answers prompts this way (`pane type`).
         PasswordPromptMonitor.shared.viewDidSendText(self, text: text)
-        recordCommandInput(text)
         text.withCString { ptr in
             _ = ghostty_surface_key(surface, Self.textOnlyKeyEvent(ptr))
-        }
-        if TerminalCommandSubmission.textContainsNewline(text) {
-            let hasContent = consumeCommandSubmissionEvidence()
-            submittedText = text
-            onCommandSubmitted?(hasContent)
-            submittedText = nil
-            if hasContent { preserveProgrammaticCommandInput(text) }
         }
         return true
     }
 
     /// Type a saved password into the program reading it, then Return. The
     /// password goes through the same text path as `sendText` — not paste, so
-    /// no bracketed-paste markers reach the password read — but records no
-    /// command-submission evidence: a password is never a command. The Return
-    /// rides `sendKey`, so it does ping `onInteraction` and reports a bare
-    /// `onCommandSubmitted(false)`, exactly as a Return the user presses.
+    /// no bracketed-paste markers reach the password read. The Return rides
+    /// `sendKey`, so it does ping `onInteraction`, exactly as a Return the
+    /// user presses.
     /// `submit: false` leaves the Return to the user (an on-demand fill into
     /// a line that echoes).
     @discardableResult
@@ -2138,27 +2068,6 @@ extension GhosttyTerminalNSView {
         return bounds.intersects(rect) ? rect.intersection(bounds) : nil
     }
 
-    /// The column of the cursor on its screen row, or nil without a surface
-    /// or while the cursor is scrolled out of view.
-    ///
-    /// From the IME point: libghostty puts it at the MIDDLE of the cursor's
-    /// cell, measured from the view's edge, so the left window padding is in
-    /// it (`Surface.imePointScaled`). The cell width comes from the surface
-    /// size, because the point's own width is the preedit's, zero with
-    /// nothing composed. `window-padding-balance` adds under half a cell on
-    /// the left, which the round down absorbs with the half cell of the
-    /// midpoint.
-    func cursorColumn() -> Int? {
-        guard let surface, let size = surfaceSize, size.cell_width_px > 0 else { return nil }
-        var x: Double = 0, y: Double = 0, w: Double = 0, h: Double = 0
-        ghostty_surface_ime_point(surface, &x, &y, &w, &h)
-        guard h > 0 else { return nil }
-        let scale = Double(window?.backingScaleFactor ?? 2.0)
-        let cellWidth = Double(size.cell_width_px) / scale
-        let column = ((x - GhosttyApp.shared.windowPadding.left) / cellWidth).rounded(.down)
-        return column >= 0 ? Int(column) : nil
-    }
-
     /// Send a single key chord through libghostty's key-*encoding* path — the
     /// same `ghostty_surface_key` route a real `keyDown` takes, NOT the text
     /// paste path `sendText` uses. This is what lets the control CLI deliver a
@@ -2182,53 +2091,17 @@ extension GhosttyTerminalNSView {
     @discardableResult
     func sendKey(keyCode: UInt16, mods flags: NSEvent.ModifierFlags) -> Bool {
         guard let surface else { return false }
-        // The same gate as `keyDown`, so `pane key` drives copy mode the way
-        // the keyboard does (the e2e suite has no keyboard).
+        // The same gate as `keyDown`, so `pane copy-mode key` drives copy
+        // mode the way the keyboard does (the e2e suite has no keyboard).
         if copyMode.isActive, copyMode.handle(CopyModeKey(keyCode: keyCode, flags: flags)) { return true }
         onInteraction?()
         PasswordPromptMonitor.shared.viewDidSendKey(self, keyCode: keyCode, mods: flags)
-        if TerminalCommandSubmission.clearsInputEvidence(
-            keyCode: keyCode,
-            hasControl: flags.contains(.control),
-            hasCommand: flags.contains(.command)
-        ) {
-            clearCommandSubmissionEvidence()
-        }
         for action in [GHOSTTY_ACTION_PRESS, GHOSTTY_ACTION_RELEASE] {
             Self.withChordEvent(keyCode: keyCode, mods: flags, action: action) { ke in
                 _ = ghostty_surface_key(surface, ke)
             }
         }
-        let text = Self.chordText(keyCode: keyCode, mods: flags)
-        // Typed characters are the evidence a following `pane key return` reads
-        // to tell a real submission from a bare Return (the AI-agent activity
-        // heuristic), exactly as `keyDown` records its literal text.
-        if let text { recordCommandInput(text) }
-        let userModifiers: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
-        if TerminalCommandSubmission.isReturn(
-            keyCode: keyCode,
-            isRepeat: false,
-            hasMarkedText: false,
-            hasUserModifiers: !flags.isDisjoint(with: userModifiers)
-        ) {
-            onCommandSubmitted?(consumeCommandSubmissionEvidence())
-        }
         return true
-    }
-
-    /// Whether `sendKey` would give this chord to the program in the pane.
-    /// It does not when copy mode takes the key (every key but a ⌘ chord)
-    /// or when the chord is a keybind of the surface. libghostty still runs
-    /// keybinds on a read-only surface (`toggle_readonly` itself, search),
-    /// so the control CLI refuses only a key that this answers true for.
-    func keyReachesProgram(keyCode: UInt16, mods flags: NSEvent.ModifierFlags) -> Bool {
-        guard let surface else { return false }
-        if copyMode.isActive, !flags.contains(.command) { return false }
-        var isBinding = false
-        Self.withChordEvent(keyCode: keyCode, mods: flags, action: GHOSTTY_ACTION_PRESS) { ke in
-            isBinding = ghostty_surface_key_is_binding(surface, ke, nil)
-        }
-        return !isBinding
     }
 
     /// Build the libghostty key event for a CLI chord (`sendKey`) and pass it
@@ -2303,7 +2176,7 @@ extension GhosttyTerminalNSView {
 extension GhosttyTerminalNSView {
     /// Tells the session that the user saw the pane (`PaneSession.seen`).
     func sendSeen() {
-        channelRuntime?.route.seen()
+        channelRuntime?.route.input.seen()
     }
 
     /// The live terminal grid + cell/surface pixel dimensions
@@ -2318,17 +2191,12 @@ extension GhosttyTerminalNSView {
     @discardableResult
     func sendLeadershipClaim() -> Bool {
         guard let size = surfaceSize, size.columns > 0, size.rows > 0, let runtime = channelRuntime else { return false }
-        runtime.route.claim(grid: nil)
+        runtime.route.input.claim(grid: nil)
         return true
     }
 
-    /// Write raw bytes straight to the pty, recording NONE of the
-    /// command-submission evidence `sendText` does.
-    ///
-    /// That evidence drives `TerminalExecutionTracker` — execution state, the
-    /// tab status glyph, and tab naming via `shellIsAtPrompt` — so a control
-    /// sequence the user never typed must leave it untouched, or a following
-    /// Return would read as submitting content that does not exist.
+    /// Write raw bytes straight to the pty, with none of the password
+    /// capture and submission reports that `sendText` makes.
     ///
     /// Rides the key path with only `.text` set: libghostty writes such an
     /// event's bytes verbatim under both its legacy and kitty encoders (no
@@ -2374,13 +2242,6 @@ extension GhosttyTerminalNSView {
     /// See `textOnlyKeyEvent`.
     private static let unidentifiedKeycode: UInt32 = 0xFFFF
 
-    /// Whether libghostty considers the child process exited.
-    var processExited: Bool {
-        guard let surface else { return false }
-        if sessionEnded { return true }
-        return ghostty_surface_process_exited(surface)
-    }
-
     #if DEBUG
     /// DEBUG-ONLY: drive `ghostty_surface_set_size` once, directly, bypassing
     /// SwiftUI layout — so a resize/reflow transition can be reproduced in
@@ -2397,6 +2258,30 @@ extension GhosttyTerminalNSView {
         let heightPx = UInt32(rows) * size.cell_height_px
         ghostty_surface_set_size(surface, widthPx, heightPx)
         return true
+    }
+
+    /// DEBUG-ONLY: give this view a manual surface (no pty, no shell, no
+    /// session), as the Settings previews have (`PreviewSurfaceView`), so a
+    /// unit test reads a live surface. The test feeds the text
+    /// (`ghostty_surface_feed`), and the writes of the surface go nowhere.
+    /// The userdata is nil, so `GhosttyCallbacks` ignores the surface.
+    /// `destroySurface` frees it. False with no app, no window or no size.
+    func makeManualSurfaceForTesting() -> Bool {
+        guard surface == nil, let window, let app = GhosttyApp.shared.app else { return false }
+        let backing = convertToBacking(bounds).size
+        guard backing.width > 0, backing.height > 0 else { return false }
+        var config = ghostty_surface_config_new()
+        config.platform_tag = GHOSTTY_PLATFORM_MACOS
+        config.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(nsview: Unmanaged.passUnretained(self).toOpaque()))
+        config.userdata = nil
+        config.scale_factor = Double(window.backingScaleFactor)
+        config.context = GHOSTTY_SURFACE_CONTEXT_SPLIT
+        config.initial_width_px = UInt32(backing.width)
+        config.initial_height_px = UInt32(backing.height)
+        PreviewSurfaceView.enableManualIO(&config)
+        surface = ghostty_surface_new(app, &config)
+        updateMetalLayerSize()
+        return surface != nil
     }
     #endif
 }
@@ -2421,7 +2306,6 @@ extension GhosttyTerminalNSView: @preconcurrency NSTextInputClient {
                 ke.text = ptr
                 _ = ghostty_surface_key(surface, ke)
             }
-            recordCommandInput(text)
         }
     }
 

@@ -25,14 +25,21 @@ on:
 permissions:
   contents: read
 
+# A push cancels the runs of older commits of the same pull request or of
+# main. A cancelled main commit gets no tip build, and the run of the next
+# commit checks its changes (scripts/changed-areas.sh).
 concurrency:
-  group: server-${{ github.event.pull_request.number || github.sha }}
+  group: server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
     name: Detect Changes
     runs-on: blacksmith-2vcpu-ubuntu-2404
+    # actions: read lists the runs of this workflow (scripts/changed-areas.sh).
+    permissions:
+      contents: read
+      actions: read
     outputs:
       server: ${{ steps.changes.outputs.server }}
     steps:
@@ -43,7 +50,7 @@ jobs:
       - name: Find Server Changes
         id: changes
         env:
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/changed-areas.sh
 
   test:
@@ -168,8 +175,8 @@ jobs:
           scripts/protocol.sh --check --base-release
 
       # A skipped test fails the step, so a missing tool cannot hide a test.
-      # daemon_responsibility.bats tests a macOS concept, so Linux leaves it
-      # out. The short TMPDIR keeps the socket paths under the macOS limit of
+      # daemon_responsibility.bats and login_macos.bats test macOS concepts,
+      # so Linux leaves them out. The short TMPDIR keeps the socket paths under the macOS limit of
       # 104 bytes.
       - name: Run the Bats Tests
         if: env.SERVER == 'true'
@@ -179,7 +186,7 @@ jobs:
         run: |
           files=()
           for f in test/*.bats; do
-            if [ "$RUNNER_OS" != macOS ] && [ "$f" = test/daemon_responsibility.bats ]; then
+            if [ "$RUNNER_OS" != macOS ] && { [ "$f" = test/daemon_responsibility.bats ] || [ "$f" = test/login_macos.bats ]; }; then
               continue
             fi
             files+=("$f")

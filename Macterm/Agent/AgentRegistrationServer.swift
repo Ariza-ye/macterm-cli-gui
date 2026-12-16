@@ -155,9 +155,8 @@ final class AgentRegistrationHandler {
                 message: "Supply a session, an agent conversation ID, and an agent bridge socket."
             )
         }
-        let panes = appState.workspaces.values
-            .filter { $0.kind != .quick && $0.kind != .widget }
-            .flatMap { $0.tabs.flatMap { $0.splitRoot.allPanes() } }
+        let panes = appState.model.panes.values
+            .filter { appState.model.project($0.projectID)?.isSelectable == true }
             .filter { $0.sessionName == request.session }
         guard panes.count == 1, let pane = panes.first, !pane.isRemote else {
             return .failure(

@@ -20,6 +20,7 @@ const server = @import("server.zig");
 const registry = @import("registry.zig");
 const runs = @import("runs.zig");
 const model_ipc = @import("model_ipc.zig");
+const app_relay = @import("app_relay.zig");
 const Server = server.Server;
 
 const frame_max = server.frame_max;
@@ -56,6 +57,9 @@ pub const Peer = struct {
     /// `relay.fill` moves frames into it from `control` and the channels.
     conn: FrameConn,
     connected_at: i64,
+    /// The role of its `hello`. It gives no trust (design/006 §2): it only
+    /// adds the password rule for `mcp` (`registry.send`).
+    role: m.Role = .unknown,
     /// Channel 0's frames that wait.
     control: FrameQueue = .{},
     channels: std.ArrayList(*Channel) = .empty,
@@ -104,6 +108,9 @@ pub const Channel = struct {
     closed: bool = false,
     /// The client got the session's `exit`, or the channel's stand-in for it.
     exited: bool = false,
+    /// The session process, from its `state`: an `exit` is a read only of
+    /// the session that sent it, not of a new session of the same id.
+    pid: ?i64 = null,
 
     pub fn deinit(ch: *Channel, gpa: std.mem.Allocator) void {
         ch.conn.deinit(gpa);
@@ -191,12 +198,16 @@ pub fn handlePeerFrame(s: *Server, p: *Peer, f: frame.Frame, arena: std.mem.Allo
                 sendControl(s, p, r);
                 p.conn.closing = true;
             },
-            .speak => p.conn.greeted = true,
+            .speak => {
+                p.conn.greeted = true;
+                p.role = theirs.role;
+            },
         }
         return;
     }
     switch (msg) {
         .request => |req| handleRequest(s, p, arena, req),
+        .response => |res| app_relay.answer(s, p, res),
         else => {},
     }
 }
@@ -211,6 +222,8 @@ pub fn handleRequest(s: *Server, p: *Peer, arena: std.mem.Allocator, req: m.Requ
             }
             const args = m.decodeArgs(M, arena, req) catch
                 return replyError(s, p.id, req.id, .invalid_args, "The arguments do not decode.");
+            if (comptime M == m.SshAskpass) return app_relay.forwardAskpass(s, p, req.id, args);
+            if (comptime m.isAppAction(M)) return app_relay.forward(s, p, req, app_relay.answerMs(M, args));
             if (comptime model_ipc.isWrite(M)) return model_ipc.call(s, M, p, req.id, req.a, args);
             return call(s, M, p, req.id, args);
         }
@@ -225,26 +238,14 @@ pub fn call(s: *Server, comptime M: type, p: *Peer, re: u64, args: M.Args) void 
             if (registry.allSettled(s)) return registry.replyList(s, p.id, re);
             registry.wait(s, &s.list_waiters, .{ .peer = p.id, .re = re, .kind = .list });
         },
-        m.SessionInfo => {
-            const e = registry.findEntry(s, args.id) orelse
-                return replyError(s, p.id, re, .not_found, "No session has this id.");
-            if (e.listed()) return reply(s, p.id, re, m.SessionInfo, .{ .session = e.info() });
-            registry.wait(s, &e.waiters, .{ .peer = p.id, .re = re, .kind = .info });
-        },
+        m.SessionInfo => registry.readInfo(s, p, re, args.id),
         m.SessionKill => registry.kill(s, p, re, args.id),
         m.SessionSend => registry.send(s, p, re, args),
         m.SessionKey => registry.sendKey(s, p, re, args),
         m.SessionHistory => registry.readHistory(s, p, re, args),
+        m.SessionWait => registry.startWait(s, p, re, args),
         m.SessionInspect => registry.readInspect(s, p, re, args.id),
-        m.PaneSeen => {
-            const e = registry.findEntry(s, args.id) orelse
-                return replyError(s, p.id, re, .not_found, "No session has this id.");
-            if (e.refused) return replyError(s, p.id, re, .refused, "The session runs a build that this server cannot speak to.");
-            if (e.conn.dead or e.exit != null) return replyError(s, p.id, re, .not_found, "No running session has this id.");
-            if (!e.listed()) return replyError(s, p.id, re, .starting, "The session is not ready.");
-            registry.wait(s, &e.waiters, .{ .peer = p.id, .re = re, .kind = .seen });
-            registry.sendEntryPane(s, e, m.Seen, .{});
-        },
+        m.PaneSeen => registry.markSeen(s, p, re, args.id),
         m.ServerExit => {
             std.log.info("server: server.exit", .{});
             // On disk before the reply: a newer server that starts after it
@@ -261,7 +262,7 @@ pub fn call(s: *Server, comptime M: type, p: *Peer, re: u64, args: M.Args) void 
             p.conn.closing = true;
         },
         m.ControlResume => resumeControl(s, p, re, args),
-        m.StateSubscribe => model_ipc.subscribe(s, p, re),
+        m.StateSubscribe => model_ipc.subscribe(s, p, re, args.status_read),
         m.ChannelOpen => openChannel(s, p, re, args.session),
         m.ChannelClose => {
             const ch = p.findChannel(args.channel) orelse
@@ -288,6 +289,8 @@ pub fn call(s: *Server, comptime M: type, p: *Peer, re: u64, args: M.Args) void 
             reply(s, p.id, re, m.ChannelResume, .{});
         },
         m.Ping => reply(s, p.id, re, m.Ping, .{}),
+        m.AppServe => app_relay.serve(s, p, re, args),
+        m.AppInfo => app_relay.info(s, p, re),
         m.CommandRun => runs.runCommand(s, p, re, args),
         m.LinkOpen => linkOpen(s, p, re, args),
         m.LinkClose => {
@@ -318,7 +321,7 @@ pub fn linkPorts() ?[2]u16 {
 pub fn linkOpen(s: *Server, p: *Peer, re: u64, args: m.LinkOpen.Args) void {
     const ports = linkPorts() orelse
         return replyError(s, p.id, re, .unavailable, "The link is off on this host.");
-    if (args.secret.bytes.len != 32)
+    if (args.secret.bytes.len != m.link_secret_len)
         return replyError(s, p.id, re, .invalid_args, "The key is not 32 bytes.");
     var seed: u32 = undefined;
     s.io.random(std.mem.asBytes(&seed));
@@ -351,6 +354,12 @@ pub fn reply(s: *Server, peer: u64, re: u64, comptime M: type, result: M.Result)
 pub fn replyError(s: *Server, peer: u64, re: u64, code: m.ErrorCode, message: []const u8) void {
     const p = findPeer(s, peer) orelse return;
     sendControl(s, p, m.Response{ .re = re, .err = .{ .code = @tagName(code), .message = message } });
+}
+
+/// An error with what to do next (`ErrorInfo.hint`).
+pub fn replyErrorHint(s: *Server, peer: u64, re: u64, code: m.ErrorCode, message: []const u8, hint: []const u8) void {
+    const p = findPeer(s, peer) orelse return;
+    sendControl(s, p, m.Response{ .re = re, .err = .{ .code = @tagName(code), .message = message, .hint = hint } });
 }
 
 /// One event is one batch: one consistent state (design/003 §5).
@@ -538,7 +547,7 @@ pub fn handleChannelFrame(s: *Server, p: *Peer, ch: *Channel, t: i64, f: frame.F
             .hello => |h| if (!ch.conn.greeted) switch (m.negotiate(s.hello(), h)) {
                 .speak => {
                     ch.conn.greeted = true;
-                    if (ch.open_re) |re| reply(s, p.id, re, m.ChannelOpen, .{ .channel = ch.id });
+                    if (ch.open_re) |re| reply(s, p.id, re, m.ChannelOpen, .{ .channel = ch.id, .epoch = h.epoch, .caps = h.caps });
                     ch.open_re = null;
                 },
                 .refuse => |r| {
@@ -559,7 +568,15 @@ pub fn handleChannelFrame(s: *Server, p: *Peer, ch: *Channel, t: i64, f: frame.F
             const msg = msgpack.decodeSlice(m.PaneMessage, arena, f.body) catch return channelGone(s, p, ch);
             if (std.mem.eql(u8, msg.t, m.SnapshotStart.name)) break :blk .snapshot_start;
             if (std.mem.eql(u8, msg.t, m.SnapshotEnd.name)) break :blk .snapshot_end;
-            if (std.mem.eql(u8, msg.t, m.Exit.name)) ch.exited = true;
+            if (std.mem.eql(u8, msg.t, m.State.name)) {
+                if (m.decodePane(m.State, arena, msg)) |st| ch.pid = st.pid else |_| {}
+            }
+            if (std.mem.eql(u8, msg.t, m.Exit.name)) {
+                ch.exited = true;
+                // The `exit` is in the client's queue, which the end of the
+                // session does not drop.
+                if (registry.findEntry(s, ch.session)) |e| if (e.state) |st| if (ch.pid == st.pid) registry.statusRead(s, e);
+            }
             break :blk .message;
         },
         .bytes => if (ch.flow.in_snapshot) .snapshot else .output,

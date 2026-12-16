@@ -17,6 +17,9 @@ struct ProjectMemoryPanel: View {
     private var projectStore
 
     static let width: CGFloat = 320
+    /// The panel's padding.
+    static let panelPadding: CGFloat = 16
+
     /// The failure card's corner: the rows are cards like it.
     static let rowCornerRadius: CGFloat = 12
     static let recentLimit = 8
@@ -36,7 +39,7 @@ struct ProjectMemoryPanel: View {
                 header
                 content
             }
-            .padding(16)
+            .padding(Self.panelPadding)
         }
         .scrollIndicators(.never)
         .frame(width: Self.width)
@@ -84,7 +87,7 @@ struct ProjectMemoryPanel: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             projectIcon
-            Text(verbatim: project.name)
+            ProjectPathText.text(SidebarTree.names(of: project, in: projectStore))
                 .font(.title2.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -96,7 +99,7 @@ struct ProjectMemoryPanel: View {
     /// at the sidebar's icon size.
     private var projectIcon: some View {
         TabRowIcon(symbol: "folder", index: 1)
-            .foregroundStyle(project.color.map { MactermTheme.color(for: $0) } ?? MactermTheme.fgMuted)
+            .foregroundStyle(project.color.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.secondary))
     }
 
     // MARK: - Content
@@ -170,10 +173,10 @@ struct ProjectMemoryPanel: View {
                 if showsGitOnlyNote {
                     Text("Summary is only available in a git repository.")
                         .font(.callout)
-                        .foregroundStyle(MactermTheme.fgMuted)
+                        .foregroundStyle(.secondary)
                 }
                 if let failure = summary.unresolvedFailure {
-                    failureCard(failure)
+                    ProjectMemoryFailureCard(entry: failure)
                 }
             }
         }
@@ -191,13 +194,13 @@ struct ProjectMemoryPanel: View {
             case .failed where state.text.isEmpty:
                 Text("The summary could not be written.")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
             case .failed:
                 EmptyView()
             case .waiting where state.text.isEmpty:
                 Text("Summarizing…")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
             case .waiting,
                  .streaming,
                  .done:
@@ -232,7 +235,7 @@ struct ProjectMemoryPanel: View {
                 Button(title, systemImage: "arrow.clockwise") { writeSummary() }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
                     .help(title)
             }
         }
@@ -240,34 +243,6 @@ struct ProjectMemoryPanel: View {
 
     private func writeSummary() {
         Task { await memory.writeSummary(project.id, force: true) }
-    }
-
-    private func failureCard(_ entry: MemoryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                outcomeGlyph(.failure)
-                Text(verbatim: entry.command ?? "")
-                    .font(.callout.monospaced())
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-            }
-            if let code = entry.exitCode {
-                Text("Failed with exit code \(code)")
-                    .font(.caption)
-                    .foregroundStyle(MactermTheme.failure)
-            }
-            if let tail = entry.failureTail {
-                Text(verbatim: tail)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(MactermTheme.fgMuted)
-                    .lineLimit(6)
-                    .truncationMode(.head)
-                    .textSelection(.enabled)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MactermTheme.failure.opacity(0.12), in: .rect(cornerRadius: 12))
     }
 
     private func actionRow(_ action: QuickAction) -> some View {
@@ -289,7 +264,7 @@ struct ProjectMemoryPanel: View {
                     if let subtitle = action.subtitle {
                         Text(ExplainPopoverView.rendered(subtitle))
                             .font(.caption)
-                            .foregroundStyle(MactermTheme.fgMuted)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -322,7 +297,7 @@ struct ProjectMemoryPanel: View {
     private func gitNote(_ text: String) -> some View {
         Text(text)
             .font(.callout)
-            .foregroundStyle(MactermTheme.fgMuted)
+            .foregroundStyle(.secondary)
     }
 
     private func gitDetails(_ git: GitStatus) -> some View {
@@ -332,7 +307,7 @@ struct ProjectMemoryPanel: View {
             if git.branches.isEmpty {
                 Text("No branches yet.")
                     .font(.callout)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 6) {
                     ForEach(git.branches, id: \.name) { branch in
@@ -360,7 +335,7 @@ struct ProjectMemoryPanel: View {
                 // read as "done".
                 Image(systemName: "arrow.triangle.branch")
                     .font(.caption)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
                 Text(verbatim: branch.name)
                     .font(.caption.monospaced().weight(isCurrent ? .semibold : .regular))
                     .lineLimit(1)
@@ -368,11 +343,11 @@ struct ProjectMemoryPanel: View {
                 Spacer(minLength: 4)
                 Text(branch.lastCommit.formatted(.relative(presentation: .named)))
                     .font(.caption2)
-                    .foregroundStyle(MactermTheme.fgMuted)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .cardRow(cornerRadius: Self.rowCornerRadius, fill: isCurrent ? MactermTheme.accent.opacity(0.2) : nil)
+            .cardRow(cornerRadius: Self.rowCornerRadius, isHighlighted: isCurrent)
         }
         .buttonStyle(RowButtonStyle())
         .help(branchHelp(branch, isCurrent: isCurrent))
@@ -424,13 +399,13 @@ struct ProjectMemoryPanel: View {
                 outcomeGlyph(entry.outcome)
                 Text(verbatim: entry.command ?? String(localized: "Unknown command"))
                     .font(.caption.monospaced())
-                    .foregroundStyle(entry.command == nil ? MactermTheme.fgDim : MactermTheme.fg)
+                    .foregroundStyle(entry.command == nil ? .tertiary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text(entry.finishedAt.formatted(.relative(presentation: .named)))
                     .font(.caption2)
-                    .foregroundStyle(MactermTheme.fgDim)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             .contentShape(.rect)
@@ -452,22 +427,26 @@ struct ProjectMemoryPanel: View {
     private func outcomeGlyph(_ outcome: MemoryEntry.Outcome) -> some View {
         switch outcome {
         case .success:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(MactermTheme.success)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .failure:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(MactermTheme.failure)
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
         case .unknown:
-            Image(systemName: "circle").foregroundStyle(MactermTheme.fgDim)
+            Image(systemName: "circle").foregroundStyle(.tertiary)
         }
     }
 }
 
 private extension View {
     /// A row of the panel as a button body: a flat card like the failure
-    /// card, in the theme's surface color, or `fill`.
-    func cardRow(cornerRadius: CGFloat, fill: Color? = nil) -> some View {
+    /// card, in the quaternary fill, or in the accent color when
+    /// `isHighlighted` (the current branch).
+    func cardRow(cornerRadius: CGFloat, isHighlighted: Bool = false) -> some View {
         padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(fill ?? MactermTheme.surface, in: .rect(cornerRadius: cornerRadius))
+            .background(
+                isHighlighted ? AnyShapeStyle(Color.accentColor.opacity(0.2)) : AnyShapeStyle(.quaternary),
+                in: .rect(cornerRadius: cornerRadius)
+            )
             .contentShape(.rect(cornerRadius: cornerRadius))
     }
 }
@@ -477,5 +456,55 @@ private struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/// The failure card of the panel: the command, its exit code and the end of
+/// its output tail (`ProjectMemorySummary.unresolvedFailure`).
+@available(macOS 26.0, *)
+struct ProjectMemoryFailureCard: View {
+    let entry: MemoryEntry
+
+    static let padding: CGFloat = 10
+    /// The rows of the tail: the card stays this tall.
+    static let tailRows = 6
+    /// The cells on one row of the tail: the card's text width over the
+    /// advance of the font that `.caption.monospaced()` resolves to,
+    /// measured.
+    static let tailColumns: Int = {
+        let size = NSFont.preferredFont(forTextStyle: .caption1).pointSize
+        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let textWidth = ProjectMemoryPanel.width - 2 * ProjectMemoryPanel.panelPadding - 2 * padding
+        return max(1, Int(textWidth / advance))
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                Text(verbatim: entry.command ?? "")
+                    .font(.callout.monospaced())
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            if let code = entry.exitCode {
+                Text("Failed with exit code \(code)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            if let tail = entry.failureTail {
+                // The end of the tail: the error is the last line. The text
+                // already fits the card's rows (`MemoryEntry.cardTail`), so
+                // no `lineLimit` cuts the end of it.
+                Text(verbatim: MemoryEntry.cardTail(tail, rows: Self.tailRows, columns: Self.tailColumns))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(Self.padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.12), in: .rect(cornerRadius: ProjectMemoryPanel.rowCornerRadius))
     }
 }

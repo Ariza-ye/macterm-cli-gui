@@ -20,6 +20,9 @@ struct PanePillTests {
             ("Reconnecting", height(RemoteLinkPill(badge: .reconnecting))),
             ("Connection Lost", height(RemoteLinkPill(badge: .lost))),
             ("Secure Input", height(SecureInputBadge())),
+            ("Program Running", height(ProgramStatusPill(badge: .working, status: nil))),
+            ("Program Blocked", height(ProgramStatusPill(badge: .blocked(.question), status: nil))),
+            ("Program Done", height(ProgramStatusPill(badge: .done, status: nil))),
         ]
     }
 
@@ -39,14 +42,14 @@ struct PanePillTests {
     }
 
     /// At rest a pill shows its icon only: the label is at least
-    /// `contentHeight` wide, and much narrower than its title.
+    /// `iconSide` wide, and much narrower than its title.
     @Test
     func a_label_at_rest_is_its_icon_only() {
         let icons = ["eye", "character.cursor.ibeam", "lock.fill", "network.slash", "arrow.down.right.and.arrow.up.left"]
         for icon in icons {
             let width = Self.size(Self.label(icon, reveal: 0)).width
-            #expect(width >= PanePill<EmptyView>.contentHeight, "\(icon)")
-            #expect(width < PanePill<EmptyView>.contentHeight + 8, "\(icon)")
+            #expect(width >= PanePill<EmptyView>.iconSide, "\(icon)")
+            #expect(width < PanePill<EmptyView>.iconSide + 8, "\(icon)")
         }
     }
 
@@ -59,6 +62,24 @@ struct PanePillTests {
         #expect(rest.width < half.width)
         #expect(half.width < shown.width)
         #expect(shown.width > rest.width + 40)
+    }
+
+    /// A long title ends in an ellipsis at `maxTitleWidth`.
+    @Test
+    func a_long_title_is_cut_to_its_width() {
+        let long = String(repeating: "Building the release ", count: 15)
+        let icon = Self.size(PanePillLabel(title: long, reveal: 0) { Image(systemName: "hammer") }).width
+        let full = Self.size(PanePillLabel(title: long, reveal: 1) { Image(systemName: "hammer") }).width
+        #expect(full <= icon + 4 + PanePill<EmptyView>.maxTitleWidth + 0.5, "\(full)")
+        #expect(full > icon + 4 + PanePill<EmptyView>.maxTitleWidth - 1, "\(full)")
+    }
+
+    /// The program status pill shows its title at rest.
+    @Test
+    func the_program_status_pill_shows_its_title() {
+        let program = Self.size(ProgramStatusPill(badge: .done, status: nil)).width
+        let icon = Self.size(StatusPill(title: "Done") { Image(systemName: "checkmark.circle.fill") }).width
+        #expect(program > icon + 20, "\(program) \(icon)")
     }
 
     /// An open pill is as wide as its own title, with no room for another
@@ -80,20 +101,55 @@ struct PanePillTests {
         #expect(abs(widths[0] - (icon + 4 + text)) < 1, "\(widths[0]) \(icon) \(text)")
     }
 
-    /// Every whole badge at rest (chrome, padding and icon, the spinner too)
-    /// is near round: much narrower than a badge that shows its title.
+    /// An open pill whose title gets shorter keeps the width of the earlier
+    /// title, so it stays under the pointer. A longer title still widens it.
     @Test
-    func every_badge_at_rest_shows_no_title() {
-        let rest: [(String, CGFloat)] = [
-            ("Read-Only", Self.size(ModePill(title: "Read-Only", systemImage: "eye", help: "") {}).width),
-            ("Zoomed", Self.size(ZoomIndicator {}).width),
-            ("Reconnecting", Self.size(RemoteLinkPill(badge: .reconnecting)).width),
-            ("Connection Lost", Self.size(RemoteLinkPill(badge: .lost)).width),
-            ("Secure Input", Self.size(SecureInputBadge()).width),
-        ]
-        let height = Self.badges[0].1
-        for (name, width) in rest {
-            #expect(width < height * 2, "\(name): \(width)")
+    func an_open_pill_keeps_the_width_of_an_earlier_title() {
+        func width(_ title: String, held: [String]) -> CGFloat {
+            Self.size(PanePillLabel(title: title, heldTitles: held, reveal: 1) {
+                Image(systemName: "character.cursor.ibeam")
+            }).width
         }
+        #expect(width("Visual", held: ["Visual Block"]) == width("Visual Block", held: []))
+        #expect(width("Visual Block", held: ["Visual"]) == width("Visual Block", held: []))
+        #expect(width("Visual", held: []) < width("Visual Block", held: []))
+        /// At rest a held title adds no width.
+        func rest(held: [String]) -> CGFloat {
+            Self.size(PanePillLabel(title: "Visual", heldTitles: held, reveal: 0) {
+                Image(systemName: "character.cursor.ibeam")
+            }).width
+        }
+        #expect(rest(held: ["Visual Block"]) == rest(held: []))
+    }
+
+    /// Every whole badge at rest (chrome, padding and icon, the spinner too)
+    /// is a circle of one size: as wide as it is high, whichever icon it
+    /// shows (Ethan, issue 0879).
+    @Test
+    func every_badge_at_rest_is_a_circle_of_one_size() {
+        let rest: [(String, CGSize)] = [
+            ("Read-Only", Self.size(ModePill(title: "Read-Only", systemImage: "eye", help: "") {})),
+            ("Copy Mode", Self.size(ModePill(title: "Copy Mode", systemImage: "character.cursor.ibeam", help: "") {})),
+            ("Outdated", Self.size(ModePill(title: "Outdated", systemImage: "arrow.triangle.2.circlepath", help: "") {})),
+            ("Zoomed", Self.size(ZoomIndicator {})),
+            ("Reconnecting", Self.size(RemoteLinkPill(badge: .reconnecting))),
+            ("Connection Lost", Self.size(RemoteLinkPill(badge: .lost))),
+            ("Secure Input", Self.size(SecureInputBadge())),
+        ]
+        let side = PanePill<EmptyView>.iconSide + 2 * PanePill<EmptyView>.restInset
+        for (name, size) in rest {
+            #expect(size == CGSize(width: side, height: side), "\(name): \(size)")
+        }
+    }
+
+    /// A badge that shows its title has `titleInset` at each end: the open
+    /// pill is its label and two insets.
+    @Test
+    func an_open_badge_has_the_title_inset_at_each_end() {
+        let pill = Self.size(ProgramStatusPill(badge: .done, status: nil)).width
+        let label = Self.size(PanePillLabel(title: "Done", reveal: 1) {
+            Image(systemName: "checkmark.circle.fill")
+        }.font(PanePill<EmptyView>.font)).width
+        #expect(abs(pill - (label + 2 * PanePill<EmptyView>.titleInset)) < 1, "\(pill) \(label)")
     }
 }

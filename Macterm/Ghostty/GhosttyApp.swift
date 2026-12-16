@@ -51,9 +51,10 @@ final class GhosttyApp {
     /// active `theme = light:X,dark:Y` side already applied. Populated from
     /// `GHOSTTY_ACTION_CONFIG_CHANGE` (see `adoptResolvedColors`) and preferred
     /// over the app-global config getters, which always collapse a split to its
-    /// light side. Nil until the first surface reports its config.
+    /// light side. Nil until the first surface reports its config. A test that
+    /// adopts a theme puts the value back here.
     @ObservationIgnored
-    private var resolvedColors: ResolvedColors?
+    var resolvedColors: ResolvedColors?
     /// Opt-in window-wide background inferred from a lone visible terminal
     /// pane. Split-pane colors stay local to their panes, so nil also means
     /// window chrome continues to use the configured Ghostty theme.
@@ -78,21 +79,17 @@ final class GhosttyApp {
     /// The tint of whichever window is currently key, for the few consumers
     /// that are not painting a specific window (a pane preview, a drag proxy).
     private(set) var adaptiveBackgroundColor: NSColor?
-    /// Memoized `resolvedThemeColors()`, keyed on the `configVersion` it was
-    /// computed for. Without this, every color accessor re-reads THREE files
-    /// (defaults + user config + theme) and re-runs `ThemeResolver` — and
-    /// `MactermTheme` fans one SwiftUI render into a dozen accessor calls, so a
-    /// chrome frame did a dozen disk reads whenever `resolvedColors` was nil
-    /// (before the first CONFIG_CHANGE, and after every appearance flip). The
-    /// result is fully determined by `configVersion` (which bumps on reload and
-    /// appearance change), so caching on it is safe. `.some(nil)` distinguishes
-    /// "computed, no split theme" from "not yet computed".
+    /// Memoized sides of `splitThemeColors(_:)`, keyed on `configVersion`
+    /// (it bumps on a reload and on an appearance flip): the sides build
+    /// three whole configs. `MactermTheme` fans one SwiftUI render into a
+    /// dozen color reads.
     @ObservationIgnored
-    private var themeColorsCache: (version: Int, colors: ThemeResolver.Colors?)?
-    /// Memoized `splitThemeColors(_:)`, for each side, keyed on `configVersion`:
-    /// each read builds a whole config.
-    @ObservationIgnored
-    private var splitSideCache: [ThemeResolver.Scheme: (version: Int, colors: ResolvedColors?)] = [:]
+    private var splitSidesCache: (version: Int, sides: SplitSides?)?
+
+    private struct SplitSides {
+        var light: ResolvedColors
+        var dark: ResolvedColors?
+    }
 
     private init() {
         // ghostty_init captures `environ` as a pointer+length slice for the
@@ -408,11 +405,12 @@ final class GhosttyApp {
     /// the active `theme = light:X,dark:Y` side applied, so it's correct for both
     /// plain and split themes — the same source Ghostty's own window chrome uses.
     /// Before the first surface reports (e.g. the launch window) they fall back
-    /// to parsing the appearance-resolved theme file (issue #38), then to
-    /// libghostty's app-global getters, which are correct only for a plain theme.
+    /// to the side in use as libghostty merges it (`splitThemeColors`, issue
+    /// #38), then to libghostty's app-global getters, which are correct only for
+    /// a theme with one side.
     var backgroundColor: NSColor {
         if let rgb = resolvedColors?.background { return nsColor(rgb) }
-        if let hex = resolvedThemeColors()?.background, let c = nsColor(fromHex: hex) { return c }
+        if let rgb = splitThemeColors(windowScheme)?.background { return nsColor(rgb) }
         return read(Keys.background) ?? Self.fallbackBackground
     }
 
@@ -433,10 +431,6 @@ final class GhosttyApp {
     /// the scroll path, once per event.
     private(set) var mouseScrollMultiplier: MouseScrollMultiplier = .default
 
-    /// The user's `window-padding-x`, for the cursor column of the IME point.
-    /// See `WindowPadding`.
-    private(set) var windowPadding: WindowPadding = .default
-
     var effectiveBackgroundColor: NSColor {
         adaptiveBackgroundColor ?? backgroundColor
     }
@@ -451,16 +445,14 @@ final class GhosttyApp {
 
     var foregroundColor: NSColor {
         if let rgb = resolvedColors?.foreground { return nsColor(rgb) }
-        if let hex = resolvedThemeColors()?.foreground, let c = nsColor(fromHex: hex) { return c }
+        if let rgb = splitThemeColors(windowScheme)?.foreground { return nsColor(rgb) }
         return read(Keys.foreground) ?? .white
     }
-
-    var accentColor: NSColor { paletteColor(at: 4) ?? foregroundColor }
 
     func paletteColor(at index: Int) -> NSColor? {
         guard (0 ..< 256).contains(index) else { return nil }
         if let rgb = resolvedColors?.palette[index] { return nsColor(rgb) }
-        if let hex = resolvedThemeColors()?.palette[index], let c = nsColor(fromHex: hex) { return c }
+        if let rgb = splitThemeColors(windowScheme)?.palette[index] { return nsColor(rgb) }
         return read(Keys.palette)?[index]
     }
 
@@ -493,11 +485,13 @@ final class GhosttyApp {
     }
 
     /// Keys read only here. Keys a Macterm type interprets live on that
-    /// type (`MacosHidden.key`, `ShortcutsAccess.key`, `WindowTheme.key`).
+    /// type (`MacosHidden.key`, `ShortcutsAccess.key`, `WindowTheme.key`,
+    /// `ConfirmCloseSurface.key`).
     private enum Keys {
         static let background = GhosttyConfigKey.color("background")
         static let foreground = GhosttyConfigKey.color("foreground")
         static let palette = GhosttyConfigKey.palette("palette")
+        static let theme = GhosttyConfigKey.theme("theme")
         static let unfocusedSplitOpacity = GhosttyConfigKey.double("unfocused-split-opacity")
         static let unfocusedSplitFill = GhosttyConfigKey.color("unfocused-split-fill")
         static let bellFeatures = GhosttyConfigKey.packed("bell-features")
@@ -595,6 +589,20 @@ final class GhosttyApp {
         read(Keys.focusFollowsMouse) ?? false
     }
 
+    /// `confirm-close-surface`: when a close or a quit asks first
+    /// (`ConfirmCloseSurface`). Read live by every close guard, so a config
+    /// reload takes effect at the next close.
+    var confirmCloseSurface: ConfirmCloseSurface {
+        ConfirmCloseSurface.resolve(configValue: read(ConfirmCloseSurface.key))
+    }
+
+    /// `macos-option-as-alt`, with ghostty's default for the keyboard layout
+    /// when no config sets it. The server's `session.key` encodes Option with
+    /// it (`AppActions`, `pane.surface`).
+    var optionAsAlt: MactermProtocol.OptionAsAlt {
+        MacosOptionAsAlt.resolve(configValue: read(MacosOptionAsAlt.key), layoutID: MacosOptionAsAlt.currentLayoutID())
+    }
+
     /// The app's config, and the same config with the disabled cursor last
     /// (`MactermConfig.disabledCursorBody`) for a remote pane whose
     /// connection is lost. Both come from the same files at the same moment.
@@ -633,9 +641,13 @@ final class GhosttyApp {
         // they belong to.
         let userConfigText = MactermConfig.userGhosttyConfigText()
         mouseScrollMultiplier = MouseScrollMultiplier.resolve(userConfigText: userConfigText)
-        windowPadding = WindowPadding.resolve(userConfigText: userConfigText)
 
         return Loaded(config: cfg, disabledCursor: disabledCursor, result: result)
+    }
+
+    /// The user's config files that `buildConfig` loads. A hermetic run loads none.
+    private var configSelection: GhosttyConfigSelection {
+        MactermConfig.isHermetic ? .disabled : Preferences.shared.ghosttyConfigSelection
     }
 
     /// One finalized config from the layers. `last`: one more file, after
@@ -655,12 +667,7 @@ final class GhosttyApp {
         // libghostty merges last-wins, so this ordering produces:
         //   Macterm defaults < user's Ghostty config < Macterm overrides
         MactermConfig.shared.defaultsPath.withCString { ghostty_config_load_file(cfg, $0) }
-        let selection: GhosttyConfigSelection = if MactermConfig.isHermetic {
-            .disabled
-        } else {
-            Preferences.shared.ghosttyConfigSelection
-        }
-        let source = GhosttyConfigSource(selection: selection)
+        let source = GhosttyConfigSource(selection: configSelection)
         missingPaths = source.load(
             loadDefaultFiles: { ghostty_config_load_default_files(cfg) },
             loadCustomFile: { path in
@@ -732,58 +739,66 @@ final class GhosttyApp {
 
     // MARK: - Theme split resolution (issue #38)
 
-    /// When the effective `theme` is a `light:X,dark:Y` split, the colors of the
-    /// side matching the current OS appearance — read straight from the theme
-    /// file, since libghostty's config getters always resolve a split to the
-    /// light side. Nil for a plain theme (the getters handle those correctly).
-    ///
-    /// Memoized on `configVersion`: the on-disk inputs only change when the
-    /// config reloads or the appearance flips, both of which bump the version.
-    private func resolvedThemeColors() -> ThemeResolver.Colors? {
-        if let cache = themeColorsCache, cache.version == configVersion {
-            return cache.colors
-        }
-        let colors = computeResolvedThemeColors()
-        themeColorsCache = (configVersion, colors)
-        return colors
-    }
-
-    /// The effective `theme` value, from the layers we control, matching
-    /// libghostty's last-wins merge: our defaults, then the user's root files.
-    private func effectiveThemeValue() -> String? {
-        var configText = (try? String(contentsOfFile: MactermConfig.shared.defaultsPath, encoding: .utf8)) ?? ""
-        if let userText = MactermConfig.userGhosttyConfigText() {
-            configText += "\n" + userText
-        }
-        return ThemeResolver.themeValue(inConfigText: configText)
+    /// The two sides of the `theme` value that libghostty merged, from the
+    /// app's config. Nil when no config file sets a theme.
+    private var themeSides: ThemeResolver.Sides? {
+        read(Keys.theme)
     }
 
     /// Whether the theme is a `light:X,dark:Y` pair with two different sides.
     /// The colors of the app are those of the side in use. The other side's
     /// colors come from `splitThemeColors`.
     var themeHasTwoSides: Bool {
-        guard let value = effectiveThemeValue() else { return false }
-        return ThemeResolver.resolve(themeValue: value, scheme: .light) != ThemeResolver.resolve(themeValue: value, scheme: .dark)
+        themeSides?.areDifferent ?? false
     }
 
     /// The colors of one side of a `light:X,dark:Y` pair, as libghostty
     /// merges them: the config of the app with the side as its last layer
     /// (`ThemeResolver.sideLayer`). Nil for a theme with one side, and when
-    /// the side cannot be read with certainty (`readThemeSideColors`). Each
-    /// read builds two configs, so it is kept until `configVersion` changes.
+    /// the light side cannot be read with certainty (`readThemeSideColors`).
+    /// Both sides are read together and kept until `configVersion` changes.
     func splitThemeColors(_ scheme: ThemeResolver.Scheme) -> ResolvedColors? {
-        if let cache = splitSideCache[scheme], cache.version == configVersion {
-            return cache.colors
+        if splitSidesCache?.version != configVersion {
+            splitSidesCache = (configVersion, computeSplitThemeColors())
         }
-        let colors = computeSplitThemeColors(scheme)
-        splitSideCache[scheme] = (configVersion, colors)
-        return colors
+        let sides = splitSidesCache?.sides
+        return scheme == .light ? sides?.light : sides?.dark
     }
 
-    private func computeSplitThemeColors(_ scheme: ThemeResolver.Scheme) -> ResolvedColors? {
-        guard themeHasTwoSides, let value = effectiveThemeValue(),
-              let side = ThemeResolver.resolve(themeValue: value, scheme: scheme)
-        else { return nil }
+    private func computeSplitThemeColors() -> SplitSides? {
+        guard themeHasTwoSides else { return nil }
+        var ignored: [String] = []
+        guard let baseline = buildConfig(missingPaths: &ignored) else { return nil }
+        defer { ghostty_config_free(baseline) }
+        // The sides of the baseline, not of the app's config: the files can
+        // change after the last reload, and the side layers load them now.
+        guard let sides = Keys.theme.read(from: baseline), sides.areDifferent else { return nil }
+        guard let light = readSide(sides.light, baseline: baseline) else {
+            logger.info("the light side of the theme pair does not read; one icon")
+            return nil
+        }
+        return SplitSides(light: light, dark: readSide(sides.dark, baseline: baseline))
+    }
+
+    #if DEBUG
+    /// The app's config with `lines` as its last layer, for a debug probe
+    /// (`PaneProbe.capture`). The caller frees it.
+    func config(withLastLayer lines: String) -> ghostty_config_t? {
+        let layer = FileManager.default.temporaryDirectory.appendingPathComponent("macterm-probe-\(UUID().uuidString).ghostty")
+        defer { try? FileManager.default.removeItem(at: layer) }
+        do {
+            try Data(lines.utf8).write(to: layer, options: .atomic)
+        } catch {
+            logger.warning("cannot write the probe layer: \(EnglishErrorText.describe(error), privacy: .public)")
+            return nil
+        }
+        var ignored: [String] = []
+        return buildConfig(missingPaths: &ignored, last: layer.path)
+    }
+    #endif
+
+    /// The colors of the config with `side` as its last layer.
+    private func readSide(_ side: String, baseline: ghostty_config_t) -> ResolvedColors? {
         let layer = MactermConfig.shared.themeSideURL
         do {
             try Data(ThemeResolver.sideLayer(side).utf8).write(to: layer, options: .atomic)
@@ -792,8 +807,6 @@ final class GhosttyApp {
             return nil
         }
         var ignored: [String] = []
-        guard let baseline = buildConfig(missingPaths: &ignored) else { return nil }
-        defer { ghostty_config_free(baseline) }
         guard let cfg = buildConfig(missingPaths: &ignored, last: layer.path) else { return nil }
         defer { ghostty_config_free(cfg) }
         return Self.readThemeSideColors(from: cfg, baseline: baseline)
@@ -817,23 +830,6 @@ final class GhosttyApp {
         let known = Set(messages(baseline))
         guard messages(cfg).allSatisfy(known.contains) else { return nil }
         return readColors(from: cfg)
-    }
-
-    private func computeResolvedThemeColors() -> ThemeResolver.Colors? {
-        guard let resourcesDir else { return nil }
-        guard let themeValue = effectiveThemeValue(),
-              let side = ThemeResolver.resolve(themeValue: themeValue, scheme: windowScheme)
-        else { return nil }
-
-        // A theme value is either a bare name (resolved against the bundled
-        // themes dir) or an absolute / `~` path to a user theme file — pass the
-        // latter through untouched instead of nesting it under the themes dir.
-        let themeFile: String =
-            side.hasPrefix("/") || side.hasPrefix("~")
-                ? (side as NSString).expandingTildeInPath
-                : resourcesDir + "/themes/" + side
-        guard let themeText = try? String(contentsOfFile: themeFile, encoding: .utf8) else { return nil }
-        return ThemeResolver.colors(inThemeFile: themeText)
     }
 
     // MARK: - Surface-resolved chrome colors (Ghostty's CONFIG_CHANGE pattern)
@@ -958,17 +954,5 @@ final class GhosttyApp {
 
     private func nsColor(_ rgb: ResolvedColors.RGB) -> NSColor {
         NSColor(srgbRed: CGFloat(rgb.r) / 255, green: CGFloat(rgb.g) / 255, blue: CGFloat(rgb.b) / 255, alpha: 1)
-    }
-
-    private func nsColor(fromHex hex: String) -> NSColor? {
-        var s = hex.trimmingCharacters(in: .whitespaces)
-        if s.hasPrefix("#") { s.removeFirst() }
-        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
-        return NSColor(
-            srgbRed: CGFloat((v >> 16) & 0xFF) / 255,
-            green: CGFloat((v >> 8) & 0xFF) / 255,
-            blue: CGFloat(v & 0xFF) / 255,
-            alpha: 1
-        )
     }
 }

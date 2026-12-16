@@ -1,6 +1,7 @@
 import Foundation
 @testable import Macterm
 import Testing
+import Yams
 
 /// The palette file (`CustomPaletteFile`): what parses, what validates,
 /// and what each mistake is called.
@@ -267,6 +268,69 @@ struct CustomPaletteFileTests {
         #expect(CustomPaletteFile.conditionKeys == properties(defs["condition"]))
     }
 
+    /// The keys of `extension.yaml` and of each panel are the schema's.
+    @Test
+    func the_manifest_keys_are_the_schemas() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("assets/extension.schema.json")
+        let schema = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        #expect(ExtensionManifest.keys == Set(properties.keys))
+        let panels = try #require(properties["panels"] as? [String: Any])
+        let panel = try #require((panels["items"] as? [String: Any])?["properties"] as? [String: Any])
+        #expect(ExtensionManifest.Panel.keys == Set(panel.keys))
+    }
+
+    /// `macterm mcp` serves the schema as `macterm://formats/palette`, and
+    /// its `examples` are what an agent copies: each one is a valid palette.
+    @Test
+    func the_schemas_examples_are_valid_palettes() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("assets/palette.schema.json")
+        let schema = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let examples = try #require(schema["examples"] as? [Any])
+        #expect(!examples.isEmpty)
+        for example in examples {
+            // JSON is YAML.
+            let text = try String(decoding: JSONSerialization.data(withJSONObject: example), as: UTF8.self)
+            _ = try Self.palette(text)
+        }
+    }
+
+    /// `query: true` makes a listing run again for the typed text (issue
+    /// 0901). It is off by default, belongs to a listing, and the variable
+    /// it sets is Macterm's.
+    @Test
+    func a_listing_takes_query() throws {
+        #expect(try Self.palette("name: X\nnodes: { root: { list: ls, query: true, action: { copy: . } } }")
+            .nodes["root"]?.listing?.query == true)
+        #expect(try Self.palette("name: X\nnodes: { root: { list: ls, action: { copy: . } } }")
+            .nodes["root"]?.listing?.query == false)
+        #expect(Self.invalidMessage("name: X\nnodes: { root: { items: [], query: true } }") == "root: query: belongs to a list: node")
+        #expect(Self.invalidMessage("name: X\nnodes: { root: { list: ls, export: { MACTERM_QUERY: . }, action: { copy: . } } }")
+            == "root: export: MACTERM_QUERY is set by Macterm. Use another name")
+    }
+
+    @Test
+    func a_listing_takes_detail_and_state() throws {
+        let palette = try Self.palette("name: X\nnodes: { root: { list: ls, detail: .age, state: .health, action: { copy: . } } }")
+        #expect(palette.nodes["root"]?.listing?.detail == ".age")
+        #expect(palette.nodes["root"]?.listing?.state == ".health")
+        #expect(try Self.palette("name: X\nnodes: { root: { list: ls, state: warning, action: { copy: . } } }")
+            .nodes["root"]?.listing?.state == "warning")
+        #expect(Self.invalidMessage("name: X\nnodes: { root: { list: ls, state: red, action: { copy: . } } }")
+            == "root: state: must be ok, warning or error, or a path into the row")
+        #expect(Self.invalidMessage("name: X\nnodes: { root: { items: [], detail: .age } }") == "root: detail: belongs to a list: node")
+        #expect(Self.invalidMessage("name: X\nnodes: { root: { items: [], state: ok } }") == "root: state: belongs to a list: node")
+        #expect(
+            Self.invalidMessage("name: X\nnodes: { root: { items: [{ title: A, detail: x, action: { copy: . } }] } }")
+                == "root item 1 (A): detail: no such key",
+            "an item has no detail: in this step"
+        )
+    }
+
     @Test
     func every_mistake_is_named_with_its_node_and_field() {
         #expect(Self.invalidMessage("name: X\nrequires: [kubectl jq]\nnodes: { root: { items: [] } }")
@@ -311,6 +375,84 @@ struct CustomPaletteFileTests {
         }
     }
 
+    @Test @MainActor
+    func an_icon_that_is_not_an_sf_symbol_is_a_problem_and_the_palette_still_reads() throws {
+        let file = { (node: String, item: String, listing: String) in
+            """
+            name: Icons
+            nodes:
+              root:
+                icon: \(node)
+                items:
+                  - { title: One, icon: \(item), action: { copy: x } }
+              pods:
+                list: echo
+                icon: \(listing)
+                action: { copy: x }
+            """
+        }
+        #expect(
+            try Self.palette(file("folder", "plus", ".kind")).iconProblems(in: .none).isEmpty,
+            "real names, and a listing's path into each row"
+        )
+        #expect(try Self.palette(file(".kind", "pluss", "foldr")).iconProblems(in: .none) == [
+            "pods: icon: foldr is not an SF Symbol on this Mac",
+            "root: icon: .kind is not an SF Symbol on this Mac",
+            "root item 1 (One): icon: pluss is not an SF Symbol on this Mac",
+        ], "a node with no list: draws its icon as it is written")
+    }
+
+    @Test @MainActor
+    func an_icon_can_be_a_png_of_the_extension_and_a_bad_one_is_a_problem_but_the_palette_still_reads() throws {
+        let image = PaletteRegistryTests.png(side: MactermExtension.iconPixelSize)
+        let disk = [
+            "icons/open.png": image,
+            "icons/small.png": PaletteRegistryTests.png(side: 64),
+            "screenshots/one.png": PaletteRegistryTests.png(side: MactermExtension.iconPixelSize),
+            "README.md": Data("# X".utf8),
+        ]
+        let files = ExtensionIconFiles(paths: disk.keys) { disk[$0] }
+        #expect(files.images == ["icons/open.png": image], "a screenshot and a text file are not icon files")
+        #expect(files.icon("icons/open.png") == .image(image))
+        #expect(files.icon("folder") == .symbol("folder"), "a name that does not end in .png is an SF Symbol")
+        #expect(files.icon("icons/small.png") == nil, "no glyph is better than a wrong one")
+        #expect(files.icon("icons/gone.png") == nil)
+
+        let palette = try Self.palette("""
+        name: Icons
+        nodes:
+          root:
+            icon: icons/open.png
+            items:
+              - { title: Small, icon: icons/small.png, action: { copy: x } }
+              - { title: Gone, icon: icons/gone.png, action: { copy: x } }
+              - { title: Outside, icon: ../open.png, action: { copy: x } }
+              - { title: Same, action: { copy: x } }
+          pulls:
+            list: gh pr list
+            icon: .icon
+            action: { copy: x }
+        """)
+        #expect(palette.iconProblems(in: files) == [
+            "root item 1 (Small): icon: icons/small.png is not a PNG of 128×128 pixels",
+            "root item 2 (Gone): icon: no file icons/gone.png",
+            "root item 3 (Outside): icon: ../open.png is not a path inside the extension folder",
+        ], "a listing's path into each row is not known before it runs")
+    }
+
+    /// The oldest macOS that Macterm runs on (`LSMinimumSystemVersion`, from
+    /// `deploymentTarget` in `project.yml`). An extension anyone can install
+    /// must draw its icons there too, and AppKit answers only for this macOS.
+    @MainActor static let oldestMacOS = Bundle.main.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String ?? ""
+
+    /// Each icon of a repository extension that is not in `oldestMacOS`.
+    @MainActor
+    static func iconsMissingOnOldestMacOS(_ names: [String?]) -> [String] {
+        names.compactMap(\.self).filter { !SFSymbolNames.isAvailable($0, onMacOS: oldestMacOS) }.map { name in
+            "\(name) is in macOS \(SFSymbolNames.firstMacOSRelease(of: name) ?? "(not listed)"), not \(oldestMacOS)"
+        }
+    }
+
     // MARK: - The docs' examples
 
     /// Every complete palette file the docs show: a fenced `yaml` block
@@ -327,27 +469,78 @@ struct CustomPaletteFileTests {
         try captionedBlocks(#/^```yaml title="~/\.config/macterm/extensions/([a-z0-9-]+)/extension\.yaml"$/#)
     }
 
-    private static func captionedBlocks(_ caption: Regex<(Substring, Substring)>) throws -> [String: String] {
+    /// Two blocks with one key: the second would hide the first from the tests.
+    private struct DuplicateCaption: Error, CustomStringConvertible {
+        let key: String
+        let pages: [String]
+        var description: String {
+            "two docs blocks have the caption of \(key) (\(pages.joined(separator: ", "))): give each its own"
+        }
+    }
+
+    /// The docs pages of the website checkout, by file name.
+    private static func docsPages() throws -> [(name: String, text: String)] {
         let pages = try WebsiteDocs.requireDirectory()
-        var examples: [String: String] = [:]
-        for file in try FileManager.default.contentsOfDirectory(at: pages, includingPropertiesForKeys: nil)
-            where file.pathExtension == "md"
-        {
-            var current: (id: String, lines: [String])?
-            for line in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n") {
+        return try FileManager.default.contentsOfDirectory(at: pages, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "md" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { try ($0.lastPathComponent, String(contentsOf: $0, encoding: .utf8)) }
+    }
+
+    /// The fenced blocks of the pages, in page order. `opens` gives the key of
+    /// a block from its first line, or nil for a line that opens no block.
+    private static func blocks(
+        in pages: [(name: String, text: String)], opens: (String) -> String?
+    ) -> [(key: String, page: String, yaml: String)] {
+        var found: [(key: String, page: String, yaml: String)] = []
+        for page in pages {
+            var current: (key: String, lines: [String])?
+            for line in page.text.components(separatedBy: "\n") {
                 if let open = current {
                     if line == "```" {
-                        examples[open.id] = open.lines.joined(separator: "\n")
+                        found.append((open.key, page.name, open.lines.joined(separator: "\n")))
                         current = nil
                     } else {
                         current?.lines.append(line)
                     }
-                } else if let match = line.firstMatch(of: caption) {
-                    current = (String(match.output.1), [])
+                } else if let key = opens(line) {
+                    current = (key, [])
                 }
             }
         }
+        return found
+    }
+
+    /// The captioned blocks of the pages, keyed by the name in the caption's
+    /// path (a palette's file name, or an extension's folder). A name that two
+    /// blocks share throws, because one would hide the other, also when the
+    /// two palettes are in different folders.
+    private static func captionedBlocks(
+        _ caption: Regex<(Substring, Substring)>, in pages: [(name: String, text: String)]
+    ) throws -> [String: String] {
+        var examples: [String: String] = [:]
+        var pagesOf: [String: [String]] = [:]
+        for block in blocks(in: pages, opens: { $0.firstMatch(of: caption).map { String($0.output.1) } }) {
+            pagesOf[block.key, default: []].append(block.page)
+            if examples[block.key] != nil { throw DuplicateCaption(key: block.key, pages: pagesOf[block.key] ?? []) }
+            examples[block.key] = block.yaml
+        }
         return examples
+    }
+
+    private static func captionedBlocks(_ caption: Regex<(Substring, Substring)>) throws -> [String: String] {
+        try captionedBlocks(caption, in: docsPages())
+    }
+
+    /// Opens a `yaml` block with no caption. Such a block has no key.
+    private static func opensUncaptioned(_ line: String) -> String? {
+        line == "```yaml" ? "" : nil
+    }
+
+    /// Every `yaml` block of the docs with no caption: a part of a file,
+    /// with its page.
+    private static func docsFragments() throws -> [(page: String, yaml: String)] {
+        try blocks(in: docsPages(), opens: opensUncaptioned).map { ($0.page, $0.yaml) }
     }
 
     /// The extensions anyone can install from Settings → Extensions
@@ -355,9 +548,9 @@ struct CustomPaletteFileTests {
     /// with its name, description and authors, a README, and palettes in
     /// `palettes/` that read through the validator and say what they are — a
     /// description, the programs they need — and holds nothing but text, a
-    /// few screenshots of one exact size, and the icon file that its manifest
-    /// names, if any.
-    @Test
+    /// few screenshots of one exact size, and icon files of one exact size:
+    /// the one its manifest names, and those its palettes name.
+    @Test @MainActor
     func every_extension_in_the_repo_reads_and_says_what_it_is() throws {
         let fm = FileManager.default
         let directory = URL(fileURLWithPath: #filePath)
@@ -377,17 +570,25 @@ struct CustomPaletteFileTests {
             #expect(MactermExtension.isID(id), "\(id): an id is lowercase words joined by -")
             let text = { (name: String) in (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? "" }
             var iconFile: String?
+            var readManifest: ExtensionManifest?
+            var palettesByStem: [String: CustomPalette] = [:]
             do {
                 let manifest = try ExtensionManifest.parse(yaml: text(MactermExtension.manifestName))
+                readManifest = manifest
                 #expect(!manifest.authors.isEmpty, "\(id): authors: names at least one GitHub username")
                 #expect(manifest.icon != nil, "\(id): an icon, for its card and its palettes")
                 let resolved = MactermExtension.icon(of: manifest) { try? Data(contentsOf: folder.appendingPathComponent($0)) }
                 #expect(resolved.problem == nil, "\(id): \(resolved.problem ?? "")")
                 iconFile = manifest.icon.flatMap { MactermExtension.isIconFile($0) ? $0 : nil }
+                let symbol = manifest.icon.flatMap { MactermExtension.isIconFile($0) ? nil : $0 }
+                #expect(Self.iconsMissingOnOldestMacOS([symbol]).isEmpty, "\(id): \(Self.iconsMissingOnOldestMacOS([symbol]))")
             } catch {
                 Issue.record("\(id)/\(MactermExtension.manifestName) doesn't read: \(error.localizedDescription)")
             }
             #expect(MactermExtension.summary(readme: text(MactermExtension.readmeName)) != nil, "\(id): a README saying what it does")
+            let iconFiles = ExtensionIconFiles(paths: ExtensionSource.files(in: folder).keys) {
+                try? Data(contentsOf: folder.appendingPathComponent($0))
+            }
             let palettesFolder = folder.appendingPathComponent(MactermExtension.palettesFolder, isDirectory: true)
             let palettes = (try? fm.contentsOfDirectory(atPath: palettesFolder.path)) ?? []
             #expect(!palettes.isEmpty, "\(id): at least one palette in \(MactermExtension.palettesFolder)/")
@@ -399,11 +600,21 @@ struct CustomPaletteFileTests {
                 }
                 do {
                     let palette = try Self.palette(text(path), id: MactermExtension.paletteID(extensionID: id, path: path))
+                    palettesByStem[(file as NSString).deletingPathExtension] = palette
                     #expect(palette.description?.isEmpty == false, "\(id)/\(path): a description")
                     #expect(!palette.requires.isEmpty, "\(id)/\(path): requires: names the programs it needs")
+                    let problems = palette.iconProblems(in: iconFiles)
+                    #expect(problems.isEmpty, "\(id)/\(path): \(problems)")
+                    let icons = palette.iconUses.map(\.name).filter { !MactermExtension.isIconFile($0) }
+                    #expect(Self.iconsMissingOnOldestMacOS(icons).isEmpty, "\(id)/\(path): \(Self.iconsMissingOnOldestMacOS(icons))")
                 } catch {
                     Issue.record("\(id)/\(path) doesn't read: \(error.localizedDescription)")
                 }
+            }
+            // Each panel names a listing node of its own palettes.
+            if let readManifest, palettesByStem.count == palettes.count {
+                let problem = readManifest.panelProblem(palettes: palettesByStem)
+                #expect(problem == nil, "\(id): \(problem ?? "")")
             }
             var screenshots = 0
             let root = folder.standardizedFileURL.path + "/"
@@ -422,6 +633,11 @@ struct CustomPaletteFileTests {
                 let data = try Data(contentsOf: file)
                 if path == iconFile {
                     continue
+                } else if MactermExtension.isIconFile(path), !MactermExtension.isScreenshot(path) {
+                    #expect(
+                        MactermExtension.iconFileProblem(path, data: data) == nil,
+                        "\(name): an icon file is a \(MactermExtension.iconPixelSize)×\(MactermExtension.iconPixelSize) PNG"
+                    )
                 } else if MactermExtension.isScreenshot(path) {
                     screenshots += 1
                     let size = MactermExtension.pngSize(data)
@@ -433,7 +649,7 @@ struct CustomPaletteFileTests {
                 } else {
                     #expect(
                         String(data: data, encoding: .utf8) != nil,
-                        "\(name): text — the only images are PNG screenshots in \(MactermExtension.screenshotsFolder)/ and the icon file"
+                        "\(name): text — the only images are PNG screenshots in \(MactermExtension.screenshotsFolder)/ and PNG icon files"
                     )
                 }
             }
@@ -452,10 +668,47 @@ struct CustomPaletteFileTests {
         }
     }
 
+    @Test
+    func two_docs_blocks_with_one_caption_fail() throws {
+        let caption = #/^```yaml title="~/\.config/macterm/extensions/([a-z0-9-]+)/extension\.yaml"$/#
+        let block = "```yaml title=\"~/.config/macterm/extensions/git/extension.yaml\"\nname: Git\n```"
+        #expect(throws: DuplicateCaption.self) {
+            try Self.captionedBlocks(caption, in: [("a.md", block), ("b.md", block)])
+        }
+        let other = block.replacingOccurrences(of: "/git/", with: "/tools/")
+        #expect(try Set(Self.captionedBlocks(caption, in: [("a.md", block), ("b.md", other)]).keys) == ["git", "tools"])
+    }
+
+    @Test(.enabled(if: WebsiteDocs.canRun, "needs a checkout of macterm/website: set MACTERM_WEBSITE_DIR"))
+    func every_yaml_fragment_in_the_docs_parses() throws {
+        let fragments = try Self.docsFragments()
+        #expect(!fragments.isEmpty)
+        for fragment in fragments {
+            #expect(throws: Never.self, "a yaml block of \(fragment.page) doesn't parse:\n\(fragment.yaml)") {
+                // The palette reader's resolver, so an anchor and a merge key read as they do there.
+                _ = try Yams.load(yaml: fragment.yaml, Resolver.basic.appending(.merge))
+            }
+        }
+    }
+
+    /// The `detail:` and `state:` example of the palette reference is one
+    /// node: it reads as the only node of a palette.
+    @Test(.enabled(if: WebsiteDocs.canRun, "needs a checkout of macterm/website: set MACTERM_WEBSITE_DIR"))
+    func the_docs_detail_and_state_node_reads() throws {
+        let page = try #require(Self.docsPages().first { $0.name.hasSuffix("-extension-palettes.md") })
+        let section = try #require(page.text.components(separatedBy: "### Detail and state").dropFirst().first)
+        let node = try #require(Self.blocks(in: [(page.name, section)], opens: Self.opensUncaptioned).first)
+        #expect(node.yaml.contains("detail:") && node.yaml.contains("state:"))
+        let name = try #require(node.yaml.components(separatedBy: ":").first)
+        let indented = node.yaml.components(separatedBy: "\n").map { "  " + $0 }.joined(separator: "\n")
+        let palette = "name: Detail and state\ndescription: The docs' example\nroot: \(name)\nnodes:\n\(indented)"
+        _ = try Self.palette(palette, id: "detail-and-state")
+    }
+
     @Test(.enabled(if: WebsiteDocs.canRun, "needs a checkout of macterm/website: set MACTERM_WEBSITE_DIR"))
     func every_palette_file_in_the_docs_reads() throws {
         let examples = try Self.docsExamples()
-        #expect(Set(examples.keys) == ["git", "docker", "ssh"])
+        #expect(Set(examples.keys) == ["git", "docker", "ssh", "worktrees", "notes"])
         for (id, yaml) in examples {
             #expect(throws: Never.self, "the docs' \(id).yaml doesn't read") {
                 try Self.palette(yaml, id: id)

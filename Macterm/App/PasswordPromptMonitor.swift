@@ -64,11 +64,11 @@ final class PasswordPromptMonitor {
     /// The monitor's reads of and writes to the world, injectable for tests.
     struct Probes {
         var isReadingPassword: @MainActor (Pane) -> Bool = {
-            $0.isRemote ? $0.remoteLineMode == .password : ProcessInspector.terminalIsReadingPassword(forPane: $0)
+            $0.isRemote ? $0.lineMode == .password : ProcessInspector.terminalIsReadingPassword(forPane: $0)
         }
 
         var isNonCanonical: @MainActor (Pane) -> Bool = {
-            $0.isRemote ? $0.remoteLineMode == .raw : ProcessInspector.terminalIsNonCanonical(forPane: $0)
+            $0.isRemote ? $0.lineMode == .raw : ProcessInspector.terminalIsNonCanonical(forPane: $0)
         }
 
         var screenText: @MainActor (GhosttyTerminalNSView) -> String? = { $0.readText(scrollback: false) }
@@ -77,7 +77,7 @@ final class PasswordPromptMonitor {
         var transcript: @MainActor (GhosttyTerminalNSView) -> String? = { $0.readText(scrollback: true) }
         var asker: @MainActor (Pane) -> PasswordAsker = PasswordPromptMonitor.asker(for:)
         var foregroundIsLocalShell: @MainActor (Pane) -> Bool = {
-            $0.isRemote ? $0.remoteForegroundIsShell : ProcessInspector.foregroundProcessIsShell(forPane: $0)
+            $0.isRemote ? $0.foregroundReportIsShell : ProcessInspector.foregroundProcessIsShell(forPane: $0)
         }
 
         var anchor: @MainActor (GhosttyTerminalNSView) -> NSRect? = { view in
@@ -100,9 +100,8 @@ final class PasswordPromptMonitor {
             $0.isRemote ? nil : ProcessInspector.terminalLineMode(forPane: $0)
         }
 
-        /// Types a secret for an on-demand fill: the text path minus
-        /// command-submission evidence; ⌃U before and Return after only at a
-        /// verified read.
+        /// Types a secret for an on-demand fill (`sendSecret`); ⌃U before
+        /// and Return after only at a verified read.
         var typeSecret: @MainActor (GhosttyTerminalNSView, String, OnDemandPasswordFill) -> Void = { view, secret, plan in
             // ⌃U, the tty's line kill, so a half-typed line can't prefix it.
             if plan.isVerified { view.sendKey(keyCode: 32, mods: .control) }
@@ -474,12 +473,12 @@ final class PasswordPromptMonitor {
         }
     }
 
-    /// The monitor's view of a pane, for the debug control verb.
-    func state(for view: GhosttyTerminalNSView?) -> ControlPasswordState {
+    /// The monitor's view of a pane, for the debug action `pane.password`.
+    func state(for view: GhosttyTerminalNSView?) -> MactermProtocol.PasswordState {
         guard let view, let tracker = trackers[ObjectIdentifier(view)] else {
-            return ControlPasswordState(phase: "idle", saved: false)
+            return MactermProtocol.PasswordState(phase: "idle", saved: false)
         }
-        var state = ControlPasswordState(phase: tracker.phase.name, saved: false)
+        var state = MactermProtocol.PasswordState(phase: tracker.phase.name, saved: false)
         if case let .prompting(prompt) = tracker.phase {
             state.prompt = prompt.id.prompt
             state.command = prompt.id.command
@@ -791,9 +790,9 @@ final class PasswordPromptMonitor {
             // no foreground report, nobody can say who asks.
             guard let destination = pane.remoteDestination,
                   let scope = RemotePasswordScope.scope(for: destination),
-                  let report = pane.remoteForegroundReport
+                  let report = pane.foregroundReport
             else { return .unknown }
-            let isShell = report.isIdle ?? pane.remoteForegroundIsShell
+            let isShell = report.isIdle ?? pane.foregroundReportIsShell
             return .remote(scope: scope, command: isShell ? nil : (report.command ?? report.comm))
         }
         return ProcessInspector.passwordAsker(forPane: pane)

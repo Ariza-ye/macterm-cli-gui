@@ -94,7 +94,11 @@ XCFRAMEWORK_DIR="GhosttyKit.xcframework"
 # build-2026-11-12-f55ac55: + downstream patch 0023 (macterm/ghostty#50):
 # `ghostty_launch_resolve` and `ghostty_launch_free` return the argv, env and
 # folder that a surface would run, for a manual surface. New C API only.
-GHOSTTYKIT_TAG="${GHOSTTYKIT_TAG:-build-2026-11-17-fddbd59}"
+# build-2026-12-08-32a7125: + downstream patch 0033 (macterm/ghostty#63): a
+# manual surface keeps its prompt lines at a resize until the app calls
+# `ghostty_surface_set_prompt_redraw` with true. New C API only. The app does
+# not call it (issue 0860).
+GHOSTTYKIT_TAG="${GHOSTTYKIT_TAG:-build-2026-12-08-32a7125}"
 # Which tag the on-disk fork artifacts actually came from. Without this the
 # presence checks below would keep a stale copy forever after a pin bump — the
 # same silent-staleness trap that makes symlinking these artifacts a bad idea.
@@ -199,9 +203,9 @@ to_epoch() {
 # Resolve the pin up front: the presence checks below need it to spot a bumped
 # pin. A literal tag costs nothing; only an explicit `latest` hits the network.
 # The session server, built from server/ at this commit (scripts/build-server.sh)
-# and embedded at Contents/Resources/zmx/zmx by embed-zmx.sh. The binary keeps
-# the name zmx until the app calls it by another. The gzip builds for every
-# host target go to Contents/Resources/server/macterm-<key>-<target>.gz.
+# and embedded at Contents/Resources/bin/macterm by embed-server.sh: one binary
+# is the server and the `macterm` CLI. The gzip builds for every host target go
+# to Contents/Resources/server/macterm-<key>-<target>.gz.
 #
 # Its key is the hash of the server's sources (build-server.sh). In order:
 #   1. A build for the key in build/server/: CI downloads its own server build
@@ -213,15 +217,17 @@ to_epoch() {
 #   4. Build with Zig.
 # Every build is checked against its manifest (build-server.sh verify) before
 # it is used. The installed copy of the manifest, $SERVER_MANIFEST, is the
-# stamp: embed-zmx.sh reads the key from it.
+# stamp: embed-server.sh reads the key from it.
 SERVER_REPO="macterm/macterm"
 SERVER_RELEASE="server-prebuilt"
-SERVER_DIR="Macterm/Resources/zmx"
+SERVER_DIR="Macterm/Resources/server"
 SERVER_MANIFEST="$SERVER_DIR/server.json"
 SERVER_DIST="build/server"
-# The release file of the retired zmx installer (#699) and the key stamp
-# before the manifest. Setup removes old copies.
+# The release file of the retired zmx installer (#699), the key stamp before
+# the manifest, and the folder of the server before the CLI swap (issue 0236).
+# Setup removes old copies.
 OLD_RELEASE_FILE="Macterm/Resources/zmx-release.json"
+OLD_SERVER_DIR="Macterm/Resources/zmx"
 OLD_STAMP=".server-key"
 
 # Exit 0 when $1 holds the checked build of key $2.
@@ -240,18 +246,20 @@ install_server() {
   # in the middle is never taken as complete.
   rm -rf "$SERVER_DIR"
   mkdir -p "$SERVER_DIR"
-  tar xzf "$dir/macterm-$key-universal-macos.tar.gz" -C "$SERVER_DIR" zmx
-  chmod +x "$SERVER_DIR/zmx"
+  # The tarball's file is `zmx` (build-server.sh); the app calls it `macterm`.
+  tar xzf "$(scripts/build-server.sh file "$dir" universal-macos)" -O zmx > "$SERVER_DIR/macterm"
+  chmod +x "$SERVER_DIR/macterm"
   # The other builds go into the bundle as gzip files of the bare binary, for
-  # an install on a host with no download. embed-zmx.sh adds the macOS one from
-  # the signed copy.
+  # an install on a host with no download. embed-server.sh adds the macOS one
+  # from the signed copy.
   local target
   for target in $(scripts/build-server.sh targets); do
     [[ "$target" == universal-macos ]] && continue
-    tar xzf "$dir/macterm-$key-$target.tar.gz" -O zmx | gzip -n -9 > "$SERVER_DIR/macterm-$key-$target.gz"
+    tar xzf "$(scripts/build-server.sh file "$dir" "$target")" -O zmx | gzip -n -9 > "$SERVER_DIR/macterm-$key-$target.gz"
   done
   cp "$dir/macterm-$key-server.json" "$SERVER_MANIFEST"
   rm -f "$OLD_RELEASE_FILE" "$OLD_STAMP"
+  rm -rf "$OLD_SERVER_DIR"
   rm -f .zmx-tag
   echo "Installed the server $key"
 }
@@ -271,8 +279,9 @@ build_server() {
 ensure_server() {
   local key fetched
   key="$(scripts/build-server.sh key)"
-  if [[ -x "$SERVER_DIR/zmx" && "$(installed_server_key)" == "$key" ]]; then
+  if [[ -x "$SERVER_DIR/macterm" && "$(installed_server_key)" == "$key" ]]; then
     rm -f "$OLD_RELEASE_FILE" "$OLD_STAMP"
+    rm -rf "$OLD_SERVER_DIR"
     return 0
   fi
   if server_dist_complete "$SERVER_DIST" "$key" 2>/dev/null; then
@@ -286,11 +295,9 @@ ensure_server() {
     return 0
   fi
   fetched="$(mktemp -d "${TMPDIR:-/tmp}/macterm-server.XXXXXX")"
-  if gh release download "$SERVER_RELEASE" --repo "$SERVER_REPO" --dir "$fetched" \
-      --pattern "macterm-$key-*" &&
-    server_dist_complete "$fetched" "$key"; then
+  if scripts/build-server.sh download "$SERVER_REPO" "$SERVER_RELEASE" "$key" "$fetched/build" >/dev/null; then
     echo "Downloaded the prebuilt server $key"
-    install_server "$fetched" "$key"
+    install_server "$fetched/build" "$key"
     rm -rf "$fetched"
     return 0
   fi
@@ -298,6 +305,49 @@ ensure_server() {
   echo "No prebuilt server for $key"
   build_server "$key"
   install_server "$SERVER_DIST" "$key"
+}
+
+# The session client of v1.33.2: zmx 0.8.1, the thdxg/zmx build that 1.33.2
+# bundled. Only this client can attach to a v1 session (research 0983).
+# embed-v1-client.sh puts it in the app. The tarball and the binary have a
+# pinned SHA-256. The hash of the binary is the presence check, so a new pin
+# refreshes it. The session benchmark uses the same build (session-bench.yml).
+V1_CLIENT_URL="https://github.com/thdxg/zmx/releases/download/build-2026-10-14-5f6a1e8/zmx-universal-macos.tar.gz"
+V1_CLIENT_TARBALL_SHA256="e312b286ff3a2aa305235709104f0fff09072bfd549614367a88f4c7b394a8b1"
+V1_CLIENT_SHA256="26802d55493b67b83fdc011ac3e7e64a48fd1ea8487a338643d2d8bdbfc7be35"
+V1_CLIENT_DIR="Macterm/Resources/v1"
+V1_CLIENT="$V1_CLIENT_DIR/macterm-v1"
+
+sha256_of() {
+  shasum -a 256 "$1" | awk '{ print $1 }'
+}
+
+ensure_v1_client() {
+  if [[ -x "$V1_CLIENT" && "$(sha256_of "$V1_CLIENT")" == "$V1_CLIENT_SHA256" ]]; then
+    return 0
+  fi
+  local fetched error=""
+  fetched="$(mktemp -d "${TMPDIR:-/tmp}/macterm-v1-client.XXXXXX")"
+  if ! curl -fsSL -o "$fetched/zmx.tar.gz" "$V1_CLIENT_URL"; then
+    error="could not download the v1 session client from $V1_CLIENT_URL."
+  elif [[ "$(sha256_of "$fetched/zmx.tar.gz")" != "$V1_CLIENT_TARBALL_SHA256" ]]; then
+    error="the v1 session client from $V1_CLIENT_URL does not have the pinned SHA-256."
+  elif ! tar xzf "$fetched/zmx.tar.gz" -C "$fetched" zmx; then
+    error="could not extract zmx from $V1_CLIENT_URL."
+  elif [[ "$(sha256_of "$fetched/zmx")" != "$V1_CLIENT_SHA256" ]]; then
+    error="the zmx binary in $V1_CLIENT_URL does not have the pinned SHA-256."
+  fi
+  if [[ -n "$error" ]]; then
+    rm -rf "$fetched"
+    echo "error: $error" >&2
+    exit 1
+  fi
+  rm -rf "$V1_CLIENT_DIR"
+  mkdir -p "$V1_CLIENT_DIR"
+  mv "$fetched/zmx" "$V1_CLIENT"
+  chmod +x "$V1_CLIENT"
+  rm -rf "$fetched"
+  echo "Installed the v1 session client (zmx 0.8.1)"
 }
 
 if [[ "$GHOSTTYKIT_TAG" == "latest" ]]; then
@@ -361,6 +411,7 @@ if [[ -d "$RESOURCES_MARKER" ]] && ! $tag_changed; then
   need_resources=false
 fi
 ensure_server
+ensure_v1_client
 
 if ! $need_xcframework && ! $need_resources; then
   echo "GhosttyKit and resources are already present"
