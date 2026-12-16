@@ -460,7 +460,10 @@ private struct AgentAppearancePreview: View {
 
 private struct CodexAdapterStatus: View {
     private enum Status {
-        case checking, installed, missing, failed
+        case checking
+        case installed
+        case missing
+        case failed
     }
 
     private let installCommand = "npm install -g @agentclientprotocol/codex-acp"
