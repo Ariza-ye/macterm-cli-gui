@@ -283,8 +283,11 @@ struct SidebarContent: View {
                 onSelect: { presentation.selection = $0 },
                 onExpand: { id, open in
                     if presentation.agentsOnly {
-                        if open { presentation.collapsedAgentRows.remove(id) }
-                        else { presentation.collapsedAgentRows.insert(id) }
+                        if open {
+                            presentation.collapsedAgentRows.remove(id)
+                        } else {
+                            presentation.collapsedAgentRows.insert(id)
+                        }
                     } else if open {
                         windowState.expandedRows.insert(id)
                     } else {
