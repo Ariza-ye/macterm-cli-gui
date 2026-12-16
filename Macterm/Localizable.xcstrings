@@ -2554,6 +2554,38 @@
         }
       }
     },
+    "Check Again" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다시 확인"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新检测"
+          }
+        }
+      }
+    },
+    "Check failed" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "확인 실패"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检测失败"
+          }
+        }
+      }
+    },
     "Check for Update" : {
       "localizations" : {
         "ko" : {
@@ -7823,6 +7855,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 Mac 不支持"
+          }
+        }
+      }
+    },
+    "Not found in PATH" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PATH에서 찾을 수 없음"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 PATH 中未找到"
           }
         }
       }
@@ -13551,6 +13599,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标题"
+          }
+        }
+      }
+    },
+    "To install codex-acp, run this command in a local terminal." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "로컬 터미널에서 다음 명령어를 실행하여 codex-acp를 설치하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在本地终端中运行以下命令安装 codex-acp。"
           }
         }
       }

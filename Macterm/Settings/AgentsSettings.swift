@@ -159,17 +159,18 @@ struct AgentsSettings: View {
             }
 
             Section {
-                Group {
-                    ForEach(store.rules) { rule in
-                        AgentInterceptRuleRow(
-                            rule: rule,
-                            onToggle: { store.setRuleEnabled(rule.id, enabled: $0) },
-                            onEdit: rule.isBuiltIn ? nil : { editor = .edit(rule) },
-                            onRemove: rule.isBuiltIn ? nil : { pendingRemoval = rule }
-                        )
+                ForEach(store.rules) { rule in
+                    AgentInterceptRuleRow(
+                        rule: rule,
+                        onToggle: { store.setRuleEnabled(rule.id, enabled: $0) },
+                        onEdit: rule.isBuiltIn ? nil : { editor = .edit(rule) },
+                        onRemove: rule.isBuiltIn ? nil : { pendingRemoval = rule }
+                    )
+                    .disabled(!guiEnabled || !store.enabled)
+                    if case .preset(.codex) = rule.kind {
+                        CodexAdapterStatus()
                     }
                 }
-                .disabled(!guiEnabled || !store.enabled)
 
                 Text(String(localized: """
                 Changes take effect at the next prompt in open shells. Rules only intercept bare commands \
@@ -454,6 +455,77 @@ private struct AgentAppearancePreview: View {
             RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border).allowsHitTesting(false)
         }
         .environment(\.colorScheme, palette.colorScheme)
+    }
+}
+
+private struct CodexAdapterStatus: View {
+    private enum Status {
+        case checking, installed, missing, failed
+    }
+
+    private let installCommand = "npm install -g @agentclientprotocol/codex-acp"
+    @State private var status = Status.checking
+    @State private var revision = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(verbatim: AgentInterceptRule.Preset.codex.executableName)
+                    .font(.body.monospaced())
+                switch status {
+                case .checking:
+                    ProgressView().controlSize(.small)
+                case .installed:
+                    Label("Installed", systemImage: "checkmark.circle")
+                case .missing:
+                    Label("Not found in PATH", systemImage: "exclamationmark.triangle")
+                case .failed:
+                    Label("Check failed", systemImage: "questionmark.circle")
+                }
+                Spacer()
+                Button("Check Again") { revision += 1 }
+                    .disabled(status == .checking)
+            }
+            if status == .missing || status == .failed {
+                Text("To install codex-acp, run this command in a local terminal.")
+                    .settingsSecondaryText()
+                HStack {
+                    Text(verbatim: installCommand)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Copy", action: copyCommand)
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .task(id: revision) { await checkInstallation() }
+    }
+
+    /// 使用交互式登录 Shell 的 PATH 检查可执行文件，避免漏掉由版本管理器配置的 npm 路径。
+    private func checkInstallation() async {
+        status = .checking
+        let shell = CustomPaletteRunner.loginShell
+        let command = "/usr/bin/which " + AgentInterceptRule.Preset.codex.executableName
+        let result = await ProcessRunner.run(
+            shell,
+            CustomPaletteLaunch.flags(forShell: shell) + [command],
+            environment: ProcessInfo.processInfo.environment,
+            timeout: .seconds(5)
+        )
+        guard !Task.isCancelled else { return }
+        switch result?.status {
+        case 0: status = .installed
+        case 1: status = .missing
+        default: status = .failed
+        }
+    }
+
+    /// 只复制安装命令，由用户在终端手动执行。
+    private func copyCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(installCommand, forType: .string)
     }
 }
 
