@@ -216,6 +216,36 @@ struct SidebarContent: View {
     }
 
     var body: some View {
+        let agents = agentTabs
+        let filter = presentation.agentsOnly ? agents : nil
+        let nodes = SidebarTree.nodes(in: projectStore, matching: filter.map { Set($0.keys) })
+        let count = agents.values.reduce(0) { $0 + $1.count }
+        sidebarList(nodes: nodes, filter: filter)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Picker("Sidebar view", selection: $presentation.agentsOnly) {
+                    Text("All").tag(false)
+                    Text("Agent (\(count))").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+    }
+
+    /// 只读取已有项目工作区。每个标签页计一次，等待输入的会话也保留。
+    private var agentTabs: [UUID: [UUID]] {
+        var result: [UUID: [UUID]] = [:]
+        for project in projectStore.projects {
+            guard let workspace = appState.workspaces[project.id] else { continue }
+            let ids = workspace.tabs.filter(\.hasAgent).map(\.id)
+            if !ids.isEmpty { result[project.id] = ids }
+        }
+        return result
+    }
+
+    /// 列表和多选范围使用同一次筛选的结果。
+    private func sidebarList(nodes: [SidebarNode], filter: [UUID: [UUID]]?) -> some View {
         List(selection: $presentation.selection) {
             // Pinned tabs live above every project as flat rows (no header,
             // no disclosure), wrapped in a headerless Section so their ForEach
@@ -230,28 +260,18 @@ struct SidebarContent: View {
             // `tabRow`). The always-available target — and the ONLY one when
             // no pinned rows exist yet — is the pin drop zone strip above the
             // list (see `PinTabDropZone`).
-            Section {
-                ForEach(Array(appState.pinnedRecords.enumerated()), id: \.element.id) { index, record in
-                    pinnedRow(record: record, index: index)
-                }
-                .dropDestination(for: TabSlotDropItem.self) { items, offset in
-                    for item in items {
-                        switch item {
-                        case let .tab(tab):
-                            receivePinnedTabDrop(tab, at: offset)
-                        case let .pane(pane):
-                            // The offset counts RECORDS (unloaded rows
-                            // included) — the pinned-aware API owns the
-                            // conversion to the live-tab index.
-                            appState.separatePaneIntoPinned(pane.paneID, atRecordIndex: offset)
-                        }
-                    }
-                }
+            if filter == nil {
+                pinnedSection
+            }
+            if filter != nil, nodes.isEmpty {
+                Text("No active agents in project tabs")
+                    .foregroundStyle(.secondary)
+                    .selectionDisabled()
             }
             // The project tree (design 013): a group is a disclosure of
             // its rows, and a project is a disclosure of its tabs.
-            ForEach(SidebarTree.nodes(in: projectStore)) { node in
-                treeRow(node)
+            ForEach(nodes) { node in
+                treeRow(node, filter: filter)
             }
             // Scratch tabs (#665) live below every project as flat rows, the
             // mirror of the pinned rows above: no header, and no separator.
@@ -264,7 +284,7 @@ struct SidebarContent: View {
             // `.dropDestination` insertion line works on this bare ForEach:
             // its rows are flat, not the DisclosureGroups that crash the
             // project ForEach's accept (see the notes below).
-            if showsScratchRows {
+            if filter == nil, showsScratchRows {
                 ForEach(Array(scratchTabs.enumerated()), id: \.element.id) { tabIndex, tab in
                     tabRow(tab: tab, index: tabIndex, project: ScratchTabs.project)
                 }
@@ -331,11 +351,13 @@ struct SidebarContent: View {
             // Same handlers as the insertion line, fixed at the first slot
             // — the strip and the line are one operation, so a routing fix
             // in one can't strand the other.
-            PinTabDropZone(
-                showsBand: appState.pinnedRecords.isEmpty,
-                onPinTab: { receivePinnedTabDrop($0, at: 0) },
-                onPinPane: { appState.separatePaneIntoPinned($0.paneID, atRecordIndex: 0) }
-            )
+            if filter == nil {
+                PinTabDropZone(
+                    showsBand: appState.pinnedRecords.isEmpty,
+                    onPinTab: { receivePinnedTabDrop($0, at: 0) },
+                    onPinPane: { appState.separatePaneIntoPinned($0.paneID, atRecordIndex: 0) }
+                )
+            }
         }
         .sidebarSafeAreaBar(
             isPresented: showNewProjectButton,
@@ -365,8 +387,19 @@ struct SidebarContent: View {
             // puts the ink an equal ~20.5pt off both the left and bottom edges.
             .padding(.bottom, 20)
         }
-        .onChange(of: orderedItems, initial: true) { _, items in
+        .onChange(of: orderedItems(nodes: nodes, filter: filter), initial: true) { _, items in
             presentation.orderedItems = items
+            guard filter != nil else { return }
+            if let anchor = presentation.selectionAnchor, !items.contains(anchor) {
+                presentation.selectionAnchor = nil
+            }
+            if presentation.selection.count <= 1 || !presentation.selection.isSubset(of: items) {
+                syncSelection()
+            }
+        }
+        .onChange(of: presentation.agentsOnly) {
+            syncSelection()
+            presentation.selectionAnchor = presentation.selection.first
         }
         .onChange(of: presentation.selection) { _, items in
             // Whatever collapses the sidebar to a single row becomes the row a
@@ -391,7 +424,14 @@ struct SidebarContent: View {
                 return
             case let .project(projectID):
                 guard let project = projectStore.projects.first(where: { $0.id == projectID }) else { return }
-                appState.selectProject(project, in: windowState)
+                if let ids = filter?[projectID], let first = ids.first {
+                    expansion(of: projectID).wrappedValue = true
+                    let current = appState.selectedTab(for: projectID, in: windowState)?.id
+                    let target = current.flatMap { ids.contains($0) ? $0 : nil } ?? first
+                    presentation.selection = [.tab(projectID: projectID, tabID: target)]
+                } else {
+                    appState.selectProject(project, in: windowState)
+                }
             case let .tab(PinnedTabs.workspaceID, tabID):
                 // Loaded → select; unloaded → restore from declaration.
                 appState.selectPinnedTab(tabID)
@@ -399,6 +439,7 @@ struct SidebarContent: View {
                 appState.selectScratchTabs(in: windowState)
                 appState.selectTab(tabID, projectID: ScratchTabs.workspaceID, in: windowState)
             case let .tab(projectID, tabID):
+                guard projectID != windowState.activeProjectID || tabID != activeTabID else { return }
                 if let project = projectStore.projects.first(where: { $0.id == projectID }) {
                     appState.selectProject(project, in: windowState)
                     appState.selectTab(tabID, projectID: projectID, in: windowState)
@@ -435,6 +476,28 @@ struct SidebarContent: View {
     }
 
     // MARK: - Pinned rows
+
+    /// 置顶标签页不属于项目，仅在完整列表显示。
+    private var pinnedSection: some View {
+        Section {
+            ForEach(Array(appState.pinnedRecords.enumerated()), id: \.element.id) { index, record in
+                pinnedRow(record: record, index: index)
+            }
+            .dropDestination(for: TabSlotDropItem.self) { items, offset in
+                for item in items {
+                    switch item {
+                    case let .tab(tab):
+                        receivePinnedTabDrop(tab, at: offset)
+                    case let .pane(pane):
+                        // The offset counts RECORDS (unloaded rows
+                        // included) — the pinned-aware API owns the
+                        // conversion to the live-tab index.
+                        appState.separatePaneIntoPinned(pane.paneID, atRecordIndex: offset)
+                    }
+                }
+            }
+        }
+    }
 
     /// One pinned row: loaded (a live tab, standard row treatment with a pin
     /// icon) or unloaded (dimmed; selecting it rebuilds the tab from its
@@ -503,13 +566,13 @@ struct SidebarContent: View {
     /// One row of the project tree: a group's disclosure of its rows, or a
     /// project's section. `AnyView`, because the function calls itself for
     /// the rows inside a group.
-    private func treeRow(_ node: SidebarNode) -> AnyView {
+    private func treeRow(_ node: SidebarNode, filter: [UUID: [UUID]]?) -> AnyView {
         switch node {
         case let .group(group, children):
             AnyView(
                 DisclosureGroup(isExpanded: expansion(of: group.id)) {
                     ForEach(children) { child in
-                        treeRow(child)
+                        treeRow(child, filter: filter)
                     }
                 } label: {
                     groupHeader(group: group)
@@ -517,16 +580,24 @@ struct SidebarContent: View {
                 .id(SidebarItem.group(group.id))
             )
         case let .project(project):
-            AnyView(projectSection(project: project))
+            AnyView(projectSection(project: project, matching: filter?[project.id]))
         }
     }
 
     /// Open or closed in this window: a project or a group.
     private func expansion(of id: UUID) -> Binding<Bool> {
         Binding(
-            get: { windowState.expandedRows.contains(id) },
+            get: {
+                presentation.agentsOnly ? !presentation.collapsedAgentRows.contains(id) : windowState.expandedRows.contains(id)
+            },
             set: {
-                if $0 {
+                if presentation.agentsOnly {
+                    if $0 {
+                        presentation.collapsedAgentRows.remove(id)
+                    } else {
+                        presentation.collapsedAgentRows.insert(id)
+                    }
+                } else if $0 {
                     windowState.expandedRows.insert(id)
                 } else {
                     windowState.expandedRows.remove(id)
@@ -566,16 +637,13 @@ struct SidebarContent: View {
             return true
         } isTargeted: { targeted in
             // Spring-open, as a project header does for a tab.
-            if targeted { windowState.expandedRows.insert(group.id) }
+            if targeted { expansion(of: group.id).wrappedValue = true }
         }
     }
 
+    /// 只切换当前视图的分组。
     private func toggleGroup(_ id: UUID) {
-        if windowState.expandedRows.contains(id) {
-            windowState.expandedRows.remove(id)
-        } else {
-            windowState.expandedRows.insert(id)
-        }
+        expansion(of: id).wrappedValue.toggle()
     }
 
     /// One project's disclosure section: its tab rows (draggable + a drop
@@ -584,11 +652,12 @@ struct SidebarContent: View {
     /// Extracted from `body` so each drag/drop closure type-checks in its own
     /// scope — inlined, the whole `List` blew the solver's time budget.
     @ViewBuilder
-    private func projectSection(project: Project) -> some View {
-        let ws = appState.workspaces[project.id]
-        let tabs = ws?.tabs ?? []
+    private func projectSection(project: Project, matching ids: [UUID]?) -> some View {
+        let tabs = appState.workspaces[project.id]?.tabs ?? []
+        let matching = ids.map { Set($0) }
+        let rows = tabs.enumerated().filter { matching?.contains($0.element.id) ?? true }
         DisclosureGroup(isExpanded: expansion(of: project.id)) {
-            ForEach(Array(tabs.enumerated()), id: \.element.id) { tabIndex, tab in
+            ForEach(rows, id: \.element.id) { tabIndex, tab in
                 tabRow(tab: tab, index: tabIndex, project: project)
             }
             // Single drop mechanism for every case: SwiftUI reports the
@@ -599,12 +668,17 @@ struct SidebarContent: View {
             // tab landing at the same slot. Replaces the old `.onMove` (which
             // is per-section and can't express a cross-project move).
             .dropDestination(for: TabSlotDropItem.self) { items, offset in
+                // 将可见行的插入位置还原为工作区原始下标。
+                let destination = offset < rows.count ? rows[offset].offset : (rows.last?.offset ?? -1) + 1
                 for item in items {
                     switch item {
                     case let .tab(tab):
-                        receiveTabDrop([tab], into: project, at: offset)
+                        if matching != nil, tab.sourceProjectID == project.id,
+                           let from = rows.firstIndex(where: { $0.element.id == tab.tabID }),
+                           offset == from || offset == from + 1 { continue }
+                        receiveTabDrop([tab], into: project, at: destination)
                     case let .pane(pane):
-                        receivePaneDrop([pane], into: project, at: offset)
+                        receivePaneDrop([pane], into: project, at: destination)
                     }
                 }
             }
@@ -688,7 +762,7 @@ struct SidebarContent: View {
             // project drags (the union payload can't be inspected here); the
             // hovered header itself doesn't move when it expands, so the
             // drop stays on target.
-            if targeted { windowState.expandedRows.insert(project.id) }
+            if targeted { expansion(of: project.id).wrappedValue = true }
         }
     }
 
@@ -698,12 +772,16 @@ struct SidebarContent: View {
     /// `presentation` so a shift-click on a row title can resolve the range
     /// between two rows — the List keeps its own copy of this order for the
     /// clicks it still handles itself.
-    private var orderedItems: [SidebarItem] {
+    private func orderedItems(nodes: [SidebarNode], filter: [UUID: [UUID]]?) -> [SidebarItem] {
+        if let filter {
+            let expanded = Set(filter.keys).union(projectStore.groups.map(\.id)).subtracting(presentation.collapsedAgentRows)
+            return SidebarTree.selectableItems(nodes, expanded: expanded, tabs: { filter[$0] ?? [] })
+        }
         var items: [SidebarItem] = appState.pinnedRecords.map {
             .tab(projectID: PinnedTabs.workspaceID, tabID: $0.id)
         }
         items += SidebarTree.selectableItems(
-            SidebarTree.nodes(in: projectStore),
+            nodes,
             expanded: windowState.expandedRows,
             tabs: { appState.workspaces[$0]?.tabs.map(\.id) ?? [] }
         )
@@ -746,7 +824,7 @@ struct SidebarContent: View {
                 )
             }
         }
-        windowState.expandedRows.insert(project.id)
+        expansion(of: project.id).wrappedValue = true
     }
 
     /// Apply a pane drag-and-drop: the pane leaves its split tree and becomes
@@ -765,10 +843,20 @@ struct SidebarContent: View {
                 at: index
             )
         }
-        windowState.expandedRows.insert(project.id)
+        expansion(of: project.id).wrappedValue = true
     }
 
+    /// 当前终端不在筛选结果时清空高亮，不切换终端。
     private func syncSelection() {
+        if presentation.agentsOnly {
+            guard let pid = windowState.activeProjectID, let tabID = activeTabID else {
+                presentation.selection = []
+                return
+            }
+            let item = SidebarItem.tab(projectID: pid, tabID: tabID)
+            presentation.selection = presentation.orderedItems.contains(item) ? [item] : []
+            return
+        }
         openGroupsOfActiveProject()
         guard let pid = windowState.activeProjectID,
               let tabID = activeTabID

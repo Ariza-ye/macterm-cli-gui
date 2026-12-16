@@ -121,6 +121,13 @@ final class TerminalTab: Identifiable {
         return sidebarTitle
     }
 
+    /// 任一分屏有 Agent 会话就保留标签页，包括没有专属图标的自定义 Agent。
+    var hasAgent: Bool {
+        splitRoot.allPanes().contains { pane in
+            pane.agentIcon != nil || AgentRegistry.shared.bridge(for: pane) != nil
+        }
+    }
+
     /// The AI-agent logo for this tab's sidebar row: the focused pane's
     /// running agent, else the first pane running one. A live bridge in
     /// `AgentRegistry` takes precedence over process-table matching. nil when

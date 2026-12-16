@@ -1406,6 +1406,22 @@
         }
       }
     },
+    "Agent (%lld)" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 (%lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent (%lld)"
+          }
+        }
+      }
+    },
     "Agent is working" : {
       "localizations" : {
         "ko" : {
@@ -7329,6 +7345,22 @@
         }
       }
     },
+    "No active agents in project tabs" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프로젝트 탭에서 실행 중인 에이전트가 없습니다"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目标签页中暂无运行中的 Agent"
+          }
+        }
+      }
+    },
     "No additional config files." : {
       "localizations" : {
         "ko" : {
@@ -11937,6 +11969,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "边栏"
+          }
+        }
+      }
+    },
+    "Sidebar view" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사이드바 보기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "侧栏视图"
           }
         }
       }

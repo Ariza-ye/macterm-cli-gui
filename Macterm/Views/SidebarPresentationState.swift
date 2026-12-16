@@ -30,6 +30,9 @@ enum SidebarRenameTarget: Equatable {
 /// on `WindowState.expandedRows`, which both copies read.
 @MainActor @Observable
 final class SidebarPresentationState {
+    /// 两种侧栏共用当前窗口的筛选模式。Agent 视图默认展开，单独记录折叠项。
+    var agentsOnly = false
+    var collapsedAgentRows: Set<UUID> = []
     var selection: Set<SidebarItem> = []
     var scrollPosition: SidebarItem?
     var renameText = ""

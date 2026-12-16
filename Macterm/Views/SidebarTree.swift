@@ -20,11 +20,14 @@ enum SidebarNode: Identifiable, Equatable {
 /// tree is derived from `ProjectStore` at each read; nothing stores it.
 @MainActor
 enum SidebarTree {
-    /// The rows under `parent` (nil: the top level), with the rows inside
-    /// each group.
-    static func nodes(in store: ProjectStore, under parent: UUID? = nil) -> [SidebarNode] {
-        store.children(of: parent).map { row in
-            row.isGroup ? .group(row, children: nodes(in: store, under: row.id)) : .project(row)
+    /// 只保留匹配的项目及其上级分组，未筛选时返回完整项目树。
+    static func nodes(in store: ProjectStore, under parent: UUID? = nil, matching ids: Set<UUID>? = nil) -> [SidebarNode] {
+        store.children(of: parent).compactMap { row in
+            if row.isGroup {
+                let children = nodes(in: store, under: row.id, matching: ids)
+                return ids != nil && children.isEmpty ? nil : .group(row, children: children)
+            }
+            return ids?.contains(row.id) == false ? nil : .project(row)
         }
     }
 
