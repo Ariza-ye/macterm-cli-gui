@@ -53,6 +53,24 @@ struct SidebarTreeTests {
         #expect(names(SidebarTree.nodes(in: f.store)) == ["a", "g(b,inner(c))", "d"])
     }
 
+    /// 子项目命中时保留全部标签页，父项目只显示路径，其他项目隐藏。
+    @Test
+    func agent_filter_keeps_all_tabs_of_matching_projects_in_order() {
+        let f = makeFixture()
+        /// 用前台进程区分普通标签页和 Agent 标签页。
+        func tab(_ process: String, in project: Project) -> TerminalTab {
+            let pane = Pane(projectPath: project.path, projectID: project.id)
+            pane.applyForegroundName(process)
+            return TerminalTab(id: UUID(), splitRoot: .pane(pane), focusedPaneID: pane.id)
+        }
+        let tabs = [tab("zsh", in: f.c), tab("codex", in: f.c), tab("vim", in: f.c)]
+        let byProject = [f.c.id: tabs, f.inner.id: [tab("zsh", in: f.inner)], f.b.id: [tab("zsh", in: f.b)]]
+        let filter = SidebarTree.agentFilter(projects: f.store.projects) { byProject[$0] ?? [] }
+        #expect(filter.agentTabCount == 1)
+        #expect(filter.tabsByProject == [f.c.id: tabs.map(\.id)])
+        #expect(names(SidebarTree.nodes(in: f.store, matching: Set(filter.tabsByProject.keys))) == ["g(inner(c))"])
+    }
+
     @Test
     func a_project_with_a_folder_holds_its_children() {
         let f = makeFixture()

@@ -395,4 +395,18 @@ struct SidebarOutlineTests {
         #expect(log.selections.last == [.tab(projectID: a, tabID: t1)])
         #expect(window.firstResponder === outline)
     }
+
+    @Test
+    func the_scroll_view_uses_a_compact_overlay_scroller() throws {
+        let coordinator = SidebarOutline.Coordinator()
+        let scroll = try #require(coordinator.makeScrollView() as? SidebarOutlineScrollView)
+        #expect(scroll.scrollerStyle == .overlay)
+        #expect(scroll.verticalScroller?.controlSize == .small)
+
+        scroll.scrollerStyle = .legacy
+        scroll.verticalScroller?.controlSize = .regular
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        #expect(scroll.scrollerStyle == .overlay)
+        #expect(scroll.verticalScroller?.controlSize == .small)
+    }
 }

@@ -61,34 +61,6 @@ enum SidebarLayoutMetrics {
     static let topStripHeight: CGFloat = 8
 }
 
-/// Keeps the sidebar footer above scrolling rows, using the native macOS 26
-/// scroll-edge fade when available.
-private extension View {
-    @ViewBuilder
-    func sidebarSafeAreaBar(
-        isPresented: Bool,
-        paintsFallbackBackground: Bool,
-        @ViewBuilder content: () -> some View
-    ) -> some View {
-        if isPresented {
-            if #available(macOS 26.0, *) {
-                safeAreaBar(edge: .bottom, spacing: 0) {
-                    content()
-                }
-            } else {
-                safeAreaInset(edge: .bottom, spacing: 0) {
-                    content()
-                        .background {
-                            if paintsFallbackBackground { MactermTheme.bg }
-                        }
-                }
-            }
-        } else {
-            self
-        }
-    }
-}
-
 /// In-app drag payload for a sidebar tab row. Carries the tab's identity plus
 /// its source project so a drop can tell a same-project reorder from a
 /// cross-project move. `TerminalTab` itself is a live reference type (owns
@@ -133,18 +105,11 @@ struct SidebarContent: View {
     private var showNewProjectButton: Bool
     @AppStorage(Preferences.Keys.showProjectNewTabButton)
     private var showProjectNewTabButton: Bool
-    /// True while the footer is in the bottom accessory of the sidebar's
-    /// split view item (`SidebarFooterAccessory`), in place of the
-    /// SwiftUI bar.
-    @State
-    private var footerInAccessory = false
     @Bindable
     private var presentation: SidebarPresentationState
     private let isInteractive: Bool
     /// True in the overlay sidebar (`SidebarOverlayPanel`). Its panel draws
-    /// the glass. The footer there is the SwiftUI bar with no background,
-    /// never the accessory, and the rows end at that bar
-    /// (`rowsEndAtFooter`).
+    /// the glass surface behind the rows and footer.
     private let isOverlay: Bool
 
     init(
@@ -158,106 +123,95 @@ struct SidebarContent: View {
     }
 
     var body: some View {
-        let agents = agentTabs
-        let filter = presentation.agentsOnly ? agents : nil
+        let agents = SidebarTree.agentFilter(projects: projectStore.projects, tabs: appState.model.tabs(of:))
+        let filter = presentation.agentsOnly ? agents.tabsByProject : nil
         let projects = SidebarTree.nodes(in: projectStore, matching: filter.map { Set($0.keys) })
         let expanded = filter == nil ? windowState.expandedRows :
             Set(projectStore.projects.map(\.id)).subtracting(presentation.collapsedAgentRows)
         let roots = outlineRoots(projects: projects, filter: filter)
-        let count = agents.values.reduce(0) { $0 + $1.count }
-        outlineRows(roots: roots, expanded: expanded)
-            .overlay {
-                if presentation.agentsOnly, roots.isEmpty {
-                    Text("No active agents in project tabs")
-                        .foregroundStyle(.secondary)
-                }
+        VStack(spacing: 0) {
+            Picker("Sidebar view", selection: $presentation.agentsOnly) {
+                Text("All").tag(false)
+                Text("Agent (\(agents.agentTabCount))").tag(true)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Picker("Sidebar view", selection: $presentation.agentsOnly) {
-                    Text("All").tag(false)
-                    Text("Agent (\(count))").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-            }
-            // The strip above the rows. A drag on it goes to the outline
-            // view, which pins the tab (issue 0732,
-            // `SidebarOutlineScrollView`).
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: SidebarLayoutMetrics.topStripHeight)
-            }
-            .sidebarSafeAreaBar(
-                isPresented: showNewProjectButton && !footerInAccessory,
-                paintsFallbackBackground: !isOverlay
-            ) {
-                SidebarFooter(padding: SidebarFooter.barPadding, onNewProject: openNewProjectScreen)
-            }
-            .onChange(of: orderedItems(roots, expanded: expanded), initial: true) { _, items in
-                presentation.orderedItems = items
-                if presentation.agentsOnly { presentation.selection.formIntersection(items) }
-            }
-            .onChange(of: presentation.agentsOnly) {
-                syncSelection()
-            }
-            .onChange(of: presentation.selection) { _, items in
-                // A change of the selection ends the hold of the last tab that
-                // the user selected, unless it holds the selected tab. A tab
-                // that the user selects now holds below. A tab that the window
-                // shows by other means (Cmd-1, a new tab) then takes the keys.
-                appState.endSidebarHold(unlessOn: items, in: windowState)
-                // Navigation follows a single selection only. A multi-selection is
-                // for bulk actions (delete), so it must not yank the active project
-                // or tab around as rows are added to the selection.
-                guard isInteractive, items.count == 1, let item = items.first else { return }
-                switch item {
-                case let .project(projectID):
-                    guard let project = projectStore.projects.first(where: { $0.id == projectID }) else { return }
-                    appState.showProjectScreen(project, in: windowState)
-                case let .tab(projectID, tabID):
-                    appState.holdSidebarKeys(onTab: tabID, of: projectID, in: windowState)
-                    // A pinned row: loaded → select; unloaded → restore from
-                    // its declaration.
-                    if let project = appState.model.project(projectID) {
-                        appState.showTab(tabID, of: project, in: windowState)
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+
+            outlineRows(roots: roots, expanded: expanded)
+                .overlay {
+                    if presentation.agentsOnly, roots.isEmpty {
+                        Text("No active agents in project tabs")
+                            .foregroundStyle(.secondary)
                     }
                 }
+
+            if showNewProjectButton {
+                SidebarFooter(padding: SidebarFooter.barPadding, onNewProject: openNewProjectScreen)
             }
-            .onChange(of: windowState.activeProjectID) {
-                // `WindowState` opens the section of the new project itself.
-                syncSelection()
-            }
-            .onChange(of: activeTabID) {
-                syncSelection()
-            }
-            .onAppear {
-                syncSelection()
-            }
-            // A folder dropped anywhere on the sidebar opens as a project. Over
-            // everything, including the rows' own drop targets, which it can't
-            // disturb: it takes file drags only (see `SidebarFolderDropTarget`).
-            .overlay {
-                SidebarFolderDropTarget(isEnabled: isInteractive) { paths in
-                    openDroppedFolders(paths)
+        }
+        .onChange(of: orderedItems(roots, expanded: expanded), initial: true) { _, items in
+            presentation.orderedItems = items
+            if presentation.agentsOnly { presentation.selection.formIntersection(items) }
+        }
+        .onChange(of: presentation.agentsOnly) {
+            syncSelection()
+        }
+        .onChange(of: presentation.selection) { _, items in
+            // A change of the selection ends the hold of the last tab that
+            // the user selected, unless it holds the selected tab. A tab
+            // that the user selects now holds below. A tab that the window
+            // shows by other means (Cmd-1, a new tab) then takes the keys.
+            appState.endSidebarHold(unlessOn: items, in: windowState)
+            // Navigation follows a single selection only. A multi-selection is
+            // for bulk actions (delete), so it must not yank the active project
+            // or tab around as rows are added to the selection.
+            guard isInteractive, items.count == 1, let item = items.first else { return }
+            switch item {
+            case let .project(projectID):
+                guard let project = projectStore.projects.first(where: { $0.id == projectID }) else { return }
+                appState.showProjectScreen(project, in: windowState)
+            case let .tab(projectID, tabID):
+                appState.holdSidebarKeys(onTab: tabID, of: projectID, in: windowState)
+                // A pinned row: loaded → select; unloaded → restore from
+                // its declaration.
+                if let project = appState.model.project(projectID) {
+                    appState.showTab(tabID, of: project, in: windowState)
                 }
             }
+        }
+        .onChange(of: windowState.activeProjectID) {
+            // `WindowState` opens the section of the new project itself.
+            syncSelection()
+        }
+        .onChange(of: activeTabID) {
+            syncSelection()
+        }
+        .onAppear {
+            syncSelection()
+        }
+        // A folder dropped anywhere on the sidebar opens as a project. Over
+        // everything, including the rows' own drop targets, which it can't
+        // disturb: it takes file drags only (see `SidebarFolderDropTarget`).
+        .overlay {
+            SidebarFolderDropTarget(isEnabled: isInteractive) { paths in
+                openDroppedFolders(paths)
+            }
+        }
     }
 
-    /// True in the overlay sidebar while it shows the footer: the rows end
-    /// at the footer, so none draws through it, and the footer is on the
-    /// same glass as the rows, with no line and no bar (Ethan, issue
-    /// 0938). AppKit's hard edge draws an opaque bar on the glass, and its
-    /// soft edge does not cover rows that a scroll view with no background
-    /// draws.
+    /// True while the sidebar shows the footer: the rows end directly above
+    /// the footer so no row draws behind it and both share the sidebar's
+    /// background without an AppKit scroll-edge pocket bar.
     private var rowsEndAtFooter: Bool {
-        isOverlay && showNewProjectButton
+        showNewProjectButton
     }
 
-    /// The rows in our own outline view (design 016). The rows scroll under
-    /// the toolbar, the top strip and the footer. The first row starts at
-    /// the safe area, with no top margin: with one, the rows were 3.5 pt
-    /// lower than the old `List`'s (ui-review 0793).
+    /// The rows start below the top filter bar and end above the footer.
+    /// The top inset reserves the pin drop strip inside the scroll view.
     private func outlineRows(roots: [SidebarOutlineNode], expanded: Set<UUID>) -> some View {
         GeometryReader { proxy in
             SidebarOutline(
@@ -265,7 +219,7 @@ struct SidebarContent: View {
                 selection: presentation.selection,
                 expanded: expanded,
                 insets: EdgeInsets(
-                    top: proxy.safeAreaInsets.top,
+                    top: SidebarLayoutMetrics.topStripHeight,
                     leading: 0,
                     bottom: rowsEndAtFooter ? 0 : proxy.safeAreaInsets.bottom,
                     trailing: 0
@@ -310,19 +264,7 @@ struct SidebarContent: View {
                 },
                 drag: isInteractive ? outlineDrag : nil
             )
-            .ignoresSafeArea(edges: rowsEndAtFooter ? .top : .all)
-        }
-        .background {
-            if #available(macOS 26.0, *) {
-                let state = appState
-                SidebarFooterAccessory(
-                    footer: AnyView(SidebarFooter(padding: SidebarFooterAccessory.footerPadding) {
-                        state.openCommandPalette(scope: .input(.newProject))
-                    }),
-                    isOn: showNewProjectButton && !isOverlay,
-                    isInstalled: $footerInAccessory
-                )
-            }
+            .ignoresSafeArea(edges: rowsEndAtFooter ? [] : .bottom)
         }
     }
 
@@ -519,16 +461,6 @@ struct SidebarContent: View {
             onRename: { appState.renameProject(project.id, to: $0, store: projectStore) },
             onNewTab: { createTab(in: project) }
         )
-    }
-
-    /// 每个项目标签页计一次，包括没有图标的自定义 Agent。
-    private var agentTabs: [UUID: [UUID]] {
-        var result: [UUID: [UUID]] = [:]
-        for project in projectStore.projects {
-            let ids = appState.model.tabs(of: project.id).filter(\.hasAgent).map(\.id)
-            if !ids.isEmpty { result[project.id] = ids }
-        }
-        return result
     }
 
     /// 键盘多选使用与大纲完全相同的可见行顺序。

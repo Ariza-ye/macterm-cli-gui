@@ -14,6 +14,23 @@ struct SidebarNode: Identifiable, Equatable {
 /// tree is derived from `ProjectStore` at each read; nothing stores it.
 @MainActor
 enum SidebarTree {
+    /// 命中项目保留原顺序下的全部标签页，计数只包含有 Agent 的标签页。
+    static func agentFilter(
+        projects: [Project],
+        tabs: (UUID) -> [TerminalTab]
+    ) -> (tabsByProject: [UUID: [UUID]], agentTabCount: Int) {
+        var tabsByProject: [UUID: [UUID]] = [:]
+        var agentTabCount = 0
+        for project in projects {
+            let projectTabs = tabs(project.id)
+            let count = projectTabs.count(where: \.hasAgent)
+            guard count > 0 else { continue }
+            tabsByProject[project.id] = projectTabs.map(\.id)
+            agentTabCount += count
+        }
+        return (tabsByProject, agentTabCount)
+    }
+
     /// The projects under `parent` (nil: the top level), each with the
     /// projects inside it.
     static func nodes(in store: ProjectStore, under parent: UUID? = nil, matching ids: Set<UUID>? = nil) -> [SidebarNode] {

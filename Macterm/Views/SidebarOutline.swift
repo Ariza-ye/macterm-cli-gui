@@ -167,9 +167,8 @@ struct SidebarOutline: NSViewRepresentable {
             outline.onDropOver = { [weak self] over, exit in self?.dropOver(over, exit: exit) }
             scroll.documentView = outline
             scroll.hasVerticalScroller = true
-            // The scroller shows only when the rows do not fit, as the
-            // `List`'s does. Its style follows the system setting.
             scroll.autohidesScrollers = true
+            scroll.applyCompactOverlayScroller()
             scroll.drawsBackground = false
             scroll.automaticallyAdjustsContentInsets = false
             scroll.identifier = SidebarOutline.scrollViewID
@@ -1059,8 +1058,96 @@ final class SidebarOutlineView: NSOutlineView {
 /// 0732), and a drag from the strip to the rows is one drag: the rows keep
 /// their hold, and AppKit's drop state stays in one view.
 final class SidebarOutlineScrollView: NSScrollView {
+    nonisolated(unsafe) private var scrollerStyleObserver: NSObjectProtocol?
+    private var edgeTrackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        scrollerStyleObserver = NotificationCenter.default.addObserver(
+            forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.applyCompactOverlayScroller()
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    deinit {
+        if let scrollerStyleObserver {
+            NotificationCenter.default.removeObserver(scrollerStyleObserver)
+        }
+    }
+
     private var outline: NSOutlineView? {
         documentView as? NSOutlineView
+    }
+
+    /// Keeps the sidebar scroller compact and overlaid regardless of the system
+    /// legacy scrollbar preference.
+    func applyCompactOverlayScroller() {
+        var changed = false
+        if scrollerStyle != .overlay {
+            scrollerStyle = .overlay
+            changed = true
+        }
+        if let scroller = verticalScroller, scroller.controlSize != .small {
+            scroller.controlSize = .small
+            changed = true
+        }
+        if changed {
+            tile()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        applyCompactOverlayScroller()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = edgeTrackingArea {
+            removeTrackingArea(existing)
+            edgeTrackingArea = nil
+        }
+        let width = NSScroller.scrollerWidth(for: .small, scrollerStyle: .overlay)
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let strip = NSRect(
+            x: max(0, bounds.maxX - width),
+            y: bounds.minY,
+            width: min(width, bounds.width),
+            height: bounds.height
+        )
+        let area = NSTrackingArea(
+            rect: strip,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        edgeTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        flashForLegacyPreference()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        flashForLegacyPreference()
+    }
+
+    private func flashForLegacyPreference() {
+        guard NSScroller.preferredScrollerStyle == .legacy, scrollerStyle == .overlay else { return }
+        flashScrollers()
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
