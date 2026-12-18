@@ -1,10 +1,10 @@
 # Macterm Codebase Guide
 
-A macOS terminal emulator built with SwiftUI and libghostty. It has a project-based sidebar, split panes, persistent sessions, remote (ssh) projects, a quick-terminal overlay, desktop widgets and a control CLI. It has any number of windows on one shared model.
+A macOS terminal emulator built with SwiftUI and libghostty. It provides a project-based sidebar, split panes, persistent sessions, remote (ssh) projects, a quick-terminal overlay, desktop widgets and a control CLI across any number of windows on one shared model.
 
-This file is the map: the build, the architecture, the folders and the conventions. Each area has its own `AGENTS.md` with the rules of that area, and it loads when you work in its folder (`CLAUDE.md` is a symlink to it in each folder). A rule has no backstory. The reason for a rule is in the doc comment on the symbol that the rule names and in the PR that introduced it. When you change a rule, change its doc comment too.
+This file is the root map: build, architecture, folders and conventions. Each area has its own `AGENTS.md` (with `CLAUDE.md` as a symlink to it) that loads when you work in that folder. Rules carry no backstory: put the rationale in the symbol's doc comment and PR. Update the doc comment whenever you change a rule.
 
-`scripts/check-agents.py` checks that each symbol and path in backticks in an `AGENTS.md` exists in the tree (CI job `Checks / Agents Map`). Run it after you rename or remove a symbol that a file names. `scripts/check-words.py` (the same job) fails on the old word for a project, outside its exceptions. The one word is "project" (`WRITING.md`).
+`scripts/check-agents.py` verifies every backticked symbol and path in every `AGENTS.md` (CI job `Checks / Agents Map`). Run it after renaming or removing named symbols. `scripts/check-words.py` rejects the old word for a project outside its exceptions; always use "project" (`WRITING.md`).
 
 ## Area files
 
@@ -49,24 +49,24 @@ mise run build        # Release build + DMG
 mise run install      # Copy the built app to /Applications
 ```
 
-`format`, `lint`, `test` and `e2e` show a spinner. They print output only when they fail. **Always pass `--verbose`** (`mise run test --verbose`) to stream the raw output.
+`format`, `lint`, `test` and `e2e` show a spinner and print output only on failure. **Always pass `--verbose`** (`mise run test --verbose`) to stream raw output.
 
-**The Debug app signs ad-hoc, unless `Configs/Local.xcconfig` names an identity.** An ad-hoc designated requirement is the cdhash, and the cdhash changes at each build. TCC (Screen Recording, Accessibility, Full Disk Access, Local Network) therefore refuses each new `Macterm Debug.app`. Git ignores `Configs/Local.xcconfig`. A line `CODE_SIGN_IDENTITY = <name>` in it gives every Debug target a stable requirement. `Configs/Debug.xcconfig` includes it with `#include?`. `scripts/embed-server.sh` signs the bundled server with the same identity. The recipe for the self-signed certificate is in CONTRIBUTING.md ("Keeping macOS permissions across Debug builds").
+**Debug signing and TCC permissions** (see `CONTRIBUTING.md`, "Keeping macOS permissions across Debug builds"):
 
-- Keep `CODE_SIGN_IDENTITY` out of `settings.base` in `project.yml`. Project settings override the project xcconfig, so a value there hides the local identity. Release sets it in `settings.configs.Release`.
-- A Release build takes its identity from `MACTERM_CODESIGN_IDENTITY` (`scripts/build.sh`, the release certificate in CI). The local file does not change it.
-- The local identity must be a separate development certificate, never the release certificate. With it, every Debug build from any branch or worktree is the same app to TCC and gets the grants with no request.
-- `codesign` reads the private key at each build. A headless build (an agent, `ssh`) cannot answer the keychain dialog, and a locked login keychain fails with `errSecInternalComponent`. A worktree with no `Configs/Local.xcconfig` signs ad-hoc. A file that names an identity that is not in the keychain stops the build at the start (`No certificate matching …`). It never falls back to ad-hoc, because a silent fallback removes the grants.
+- Debug builds sign ad-hoc unless git-ignored `Configs/Local.xcconfig` sets `CODE_SIGN_IDENTITY = <name>` (included via `#include?` in `Configs/Debug.xcconfig`). Ad-hoc builds change cdhash on each build, causing TCC to reject `Macterm Debug.app`. `scripts/embed-server.sh` signs the bundled server with the same identity.
+- Keep `CODE_SIGN_IDENTITY` out of `settings.base` in `project.yml` (project settings override xcconfig and hide the local identity). Release sets it in `settings.configs.Release` and reads `MACTERM_CODESIGN_IDENTITY` (`scripts/build.sh`).
+- Use a separate development certificate locally, never the release certificate.
+- `codesign` reads the private key on every build; headless builds (`ssh`, agents) cannot answer keychain dialogs, and a locked login keychain fails with `errSecInternalComponent`. A checkout without `Configs/Local.xcconfig` signs ad-hoc. A missing named identity fails the build immediately (`No certificate matching …`) rather than falling back silently.
 
-Macterm needs macOS 14 or later and Swift 6.0 or later. Liquid glass and some chrome refinements are macOS 26 (Tahoe) features. They are behind `#available` and `WindowAppearance.glassSupported`.
+Macterm requires macOS 14+ and Swift 6.0+. Liquid glass and macOS 26 (Tahoe) chrome features live behind `#available` and `WindowAppearance.glassSupported`.
 
 ### The terminal core
 
-- **"libghostty" here means `ghostty-internal`**. Upstream marks it "not for external use". `libghostty-vt` (the public library) has no surface API, so it is not a fallback. Treat every `ghostty_*` symbol as a symbol that can change without notice. Pin it, probe it and diff it. Do not assume it.
-- `GhosttyKit.xcframework` and `Macterm/Resources/{ghostty,terminfo}` are artifacts of the `macterm/ghostty` fork. The bundled server (`Macterm/Resources/server/`, in the app at `Contents/Resources/bin/macterm`) is the build of `server/` at the same commit. The v1 session client (`Macterm/Resources/v1/`) is the frozen zmx 0.8.1 of v1.33.2. Git ignores them. **Run `mise run setup` in every new checkout, including a git worktree**. Never make a symlink to them from another checkout. The presence check of setup would then never refresh them.
-- The GhosttyKit release is **pinned** (`GHOSTTYKIT_TAG` in `scripts/setup.sh`). Setup records it in the stamp `.ghosttykit-tag`, which git ignores. A change of a pin is its own commit that a reviewer can check.
-- The session server is `server/` in this tree (a fork of zmx v1.0.1). `server/AGENTS.md` has its build rules.
-- If a tree looks stale (a stamp does not match reality), run `rm -rf GhosttyKit.xcframework Macterm/Resources/terminfo && mise run setup`.
+- **"libghostty" means `ghostty-internal`**, which upstream marks unsupported. `libghostty-vt` has no surface API and is not a fallback. Treat every `ghostty_*` symbol as unstable: pin, probe and diff it.
+- Git ignores build/download artifacts: `GhosttyKit.xcframework` and `Macterm/Resources/{ghostty,terminfo}` (`macterm/ghostty` fork), the bundled server (`Macterm/Resources/server/`, installed as `Contents/Resources/bin/macterm`, built from `server/`), and the frozen v1 session client (`Macterm/Resources/v1/`, zmx 0.8.1). **Run `mise run setup` in every new checkout or git worktree.** Never symlink them across checkouts or setup will skip refreshes.
+- `GHOSTTYKIT_TAG` in `scripts/setup.sh` pins GhosttyKit and writes `.ghosttykit-tag` (git-ignored). Pin bumps get their own commit.
+- `server/` is a fork of zmx v1.0.1; see `server/AGENTS.md` for build rules.
+- If artifacts look stale, run `rm -rf GhosttyKit.xcframework Macterm/Resources/terminfo && mise run setup`.
 
 ## Architecture
 
@@ -84,144 +84,139 @@ MactermApp (SwiftUI @main)
 
 ### Pane and PaneSurface
 
-A `Pane` is the record of one terminal: its identity, its session, and the state that the session's output decides (titles, foreground, run state, bells). It holds no view. A `PaneSurface` is one host's view of it. `SurfaceRegistry.shared` owns every surface, keyed by its host and the pane id (`SurfaceHost`: `.window(id)`, `.incubator`, `.quickTerminal`, `.widget(id)`, design 010 §5), and it makes, finds and destroys the views. The surface owns the `GhosttyTerminalNSView`, its scroll view and the UI state of that view (search, copy mode, read-only, hover link, adaptive background, closing ghost). `TerminalSurface.makeNSView` returns `surface.ensureScrollView()`, a cached instance that lives as long as the surface. `dismantleNSView` does nothing. The view dies only through `PaneSurface.destroy()`, which `SurfaceRegistry.destroySurfaces(of:)` calls for every surface of a pane. A Ghostty surface is welded to its `NSView` and `CAMetalLayer`. If SwiftUI made the view again when the tree changes shape or you switch tabs, the surface would die. `SurfaceIncubator` is a window that is always invisible. It gives a pane that is off screen a window with a size, so that `createSurface()` can succeed early. A body asks `SurfaceRegistry.surface(for: pane, in: host)`; the host is `\.paneHost` (a window, the quick terminal or a widget sets it; the default `.incubator` gets the first surface). The first host takes the incubator's surface. That call makes the model object only: no view and no client exist before `ensureNSView`. Code with no host in hand (the CLI, intents, persistence) asks `SurfaceRegistry.view(of:)` or `preferredSurface(of:)`: the surface in the key window, else one in a visible window, else the first that has a view. `Pane` has no getter that passes through to a surface.
-
-**The pane gets its session's messages from its link, not from a view** (`Pane.receiveLinkEvent`, `PaneLink`): foreground, title, marks, state, status and attention. A pane that no window drew (a `tab new --no-focus` tab, a background tab that a launch warmed) therefore follows its runs in `pane list`. The pane connects the callbacks of its view when it makes the view (`Pane.connectViewCallbacks`, from `PaneSurface.ensureNSView`): notifications, and project memory on a surface with no session. `TerminalSurface.configure` sets only the callbacks that need the window that draws the pane: focus, splits, zoom, process exit, tab titles, links and the adaptive background.
+- **`Pane`** holds terminal identity, session and session-derived state (titles, foreground, run state, bells). It holds no view and exposes no passthrough getters to a surface.
+- **`PaneSurface`** is one host's view of a `Pane`. `SurfaceRegistry.shared` owns all surfaces keyed by `(SurfaceHost, paneID)` (`SurfaceHost`: `.window(id)`, `.incubator`, `.quickTerminal`, `.widget(id)`, design 010 §5) and manages their lifecycle. Each surface owns its `GhosttyTerminalNSView`, scroll view and view UI state (search, copy mode, read-only, hover link, adaptive background, closing ghost).
+- **View lifetime**: A Ghostty surface is bound to its `NSView` and `CAMetalLayer`, so SwiftUI must never recreate it across tree or tab changes. `TerminalSurface.makeNSView` returns the cached `surface.ensureScrollView()`. `dismantleNSView` is a no-op. Views die only via `PaneSurface.destroy()`, called by `SurfaceRegistry.destroySurfaces(of:)`.
+- **Hosting & lookup**: `SurfaceIncubator` is a hidden window that sizes off-screen panes so `createSurface()` succeeds early. Views call `SurfaceRegistry.surface(for: pane, in: host)` using `\.paneHost` (default `.incubator`); the first real host adopts the incubator's surface. That creates only the model object — no view or client exists before `ensureNSView`. Hostless callers (CLI, intents, persistence) use `SurfaceRegistry.view(of:)` or `preferredSurface(of:)` (key window → visible window → first surface with a view).
+- **Session vs view callbacks**: A `Pane` receives session events from its link (`Pane.receiveLinkEvent`, `PaneLink`) — foreground, title, marks, state, status and attention — so undrawn panes (e.g., `tab new --no-focus`, warmed background tabs) stay current in `pane list`. `Pane.connectViewCallbacks` (from `PaneSurface.ensureNSView`) wires notifications and project memory for sessionless surfaces. `TerminalSurface.configure` wires only window-dependent callbacks (focus, splits, zoom, process exit, tab titles, links, adaptive background).
 
 ### State
 
-- **The model is on the Mac server** (design/010). The server holds the projects, their tabs, the split trees, focus and zoom, writes `model.json` next to the v1 files (`MACTERM_STATE_DIR`), and sends a batch of events for each change to every client. The GUI keeps only what a window needs (`gui-state.json`, `GUIStateStore`).
-- **`AppState`** is the single `@Observable` root. It is passed with `.environment()`. `AppState.model` is the `ModelMirror`, and `AppState.writer` the `ModelWriter`. The parts that are apart from the model are their own objects: `WindowRegistry` (the open windows, the key window, the `NSWindow` table), `TabCycler` (the Recent Tab cycle and the switcher's previews) and `LayoutFileService` (read and write the project layout files).
-- **`ModelConnection`** (`Macterm/Server/`) is the app's own connection to the server's model. **A request blocks the main actor until its reply** (`ModelConnection.send`): the server sends a request's batch before its reply, so the mirror has the change when the request returns, and a caller reads its own change. The local round trip is under 1 ms (issue 0223). A batch of another client (the CLI) comes in a main-queue turn of its own.
-- **`ModelMirror`** (`Macterm/Model/ModelMirror.swift`) is the copy of the server's model and the objects that the views draw from it: `Project`s, the `TerminalTab`s of each project, `SplitBranch`es and `Pane`s. An object with the same id is the same object across batches, so SwiftUI animates a change of the tree and a pane keeps its surfaces. `SplitBranch` and `TerminalTab` are in the same file, and their setters are `fileprivate`: the mirror is their one writer. A pane that leaves the model goes to `ModelMirror.onPanesRemoved`.
-- **`ModelWriter`** (`Macterm/Model/ModelWriter.swift`) is the one way to change the model: each verb is a request of design 010 §3. The app makes every id. A new `Pane` is registered with the mirror before its request, so it keeps its start command and environment. A refused request changes nothing and shows a toast. Swift keeps no code that changes a tree: the tree operations are the server's (`server/src/model/`).
-- **`ProjectStore`** is the read view of the mirror's tree projects (`Project.isTreeProject`), in tree order, and its mutators send requests. v1's `projects.json` is read only by the import.
-- **One project type** (design/010 §11). Pinned (`alias: pinned`, `sidebar: top`), Scratch Tabs (`alias: scratch`, `sidebar: bottom`), the quick terminal (`alias: quick`, `sidebar: none`, `single_tab`) and each desktop widget (id = widget id, `sidebar: none`, `single_tab`) are hidden projects of the same list. Code asks the capability fields (`sidebar`, `singleTab`, `removable`, `alias`, and the derived `isTreeProject`, `isSelectable`, `hasFolder`). An alias is a lookup, never a behavior. No code tests an id or a kind.
-- **`TerminalTab`** is a `SplitNode` tree plus the IDs of the focused pane and the zoomed pane. **`SplitNode`** is `.pane(Pane)` or `.split(SplitBranch)`. Its helpers only read the tree (`allPanes`, `paneFrames`, `nearestPane`, `nearestBranch`).
-- **The v1 import** (design/010 §8, `AppState.importV1Files`, `ModelConversion`) runs once, at the first launch whose model has no `imported_v1`: it converts `projects.json` and `workspaces_v3.json` and sends `model.import`. The v1 files are never written.
-- **`WindowState`** (`Macterm/App/WindowState.swift`) exists once for each window. It holds the project that the window shows, its tab for each project (`activeTabIDs`), and whether it shows the project screen in place of a tab (`showsProjectScreen`). It also holds the width and visibility of the sidebar, and the flags of the palette and sheets. Macterm saves it as `WindowSnapshot`.
-- **`Preferences`** is an observable wrapper for UserDefaults. Never touch `UserDefaults.standard` in app code. Under tests, `Preferences.defaults` resolves to a side suite that Macterm wipes.
+- **Server-owned model** (design/010): The Mac server owns projects, tabs, split trees, focus and zoom, persists `model.json` beside v1 files (`MACTERM_STATE_DIR`), and broadcasts change batches to clients. The GUI stores only per-window state (`gui-state.json`, `GUIStateStore`).
+- **`AppState`** is the single `@Observable` root injected via `.environment()`. It exposes `AppState.model` (`ModelMirror`) and `AppState.writer` (`ModelWriter`). Non-model state lives in `WindowRegistry` (open/key windows, `NSWindow` map), `TabCycler` (Recent Tab cycle, switcher previews) and `LayoutFileService` (project layout files).
+- **`ModelConnection`** (`Macterm/Server/`): **Requests block the main actor until reply** (`ModelConnection.send`). The server delivers the request's batch before its reply, so callers immediately see their own change (local RTT < 1 ms, issue 0223). Batches from other clients (CLI) arrive on separate main-queue turns.
+- **`ModelMirror`** (`Macterm/Model/ModelMirror.swift`): Local read copy of the model (`Project`, `TerminalTab`, `SplitBranch`, `Pane`). Stable object identity across batches lets SwiftUI animate tree changes and keeps pane surfaces intact. `SplitBranch` and `TerminalTab` live in the same file with `fileprivate` setters so only the mirror mutates them. Removed panes fire `ModelMirror.onPanesRemoved`.
+- **`ModelWriter`** (`Macterm/Model/ModelWriter.swift`): The sole mutator; each verb sends a design 010 §3 request. The app generates IDs and registers new `Pane`s with the mirror before sending so they retain start command and environment. Rejected requests change nothing and show a toast. All tree mutations live on the server (`server/src/model/`), never in Swift.
+- **`ProjectStore`**: Ordered read view of tree projects (`Project.isTreeProject`) whose mutators send requests. v1 `projects.json` is read only during import.
+- **One project type** (design/010 §11): Pinned (`alias: pinned`, `sidebar: top`), Scratch Tabs (`alias: scratch`, `sidebar: bottom`), quick terminal (`alias: quick`, `sidebar: none`, `single_tab`) and desktop widgets (`id = widget id`, `sidebar: none`, `single_tab`) are hidden projects in the same list. Branch on capabilities (`sidebar`, `singleTab`, `removable`, `alias`, `isTreeProject`, `isSelectable`, `hasFolder`). An alias is for lookup only; never test an ID or kind.
+- **`TerminalTab`** holds a `SplitNode` tree plus focused and zoomed pane IDs. **`SplitNode`** (`.pane(Pane)` or `.split(SplitBranch)`) provides read-only helpers (`allPanes`, `paneFrames`, `nearestPane`, `nearestBranch`).
+- **v1 import** (design/010 §8, `AppState.importV1Files`, `ModelConversion`): Runs once when the server model lacks `imported_v1`; converts `projects.json` and `workspaces_v3.json` and sends `model.import`. Never write v1 files.
+- **`WindowState`** (`Macterm/App/WindowState.swift`): One per window. Holds selected project, per-project active tab (`activeTabIDs`), `showsProjectScreen`, sidebar width/visibility, and palette/sheet flags. Persisted as `WindowSnapshot`.
+- **`Preferences`**: Observable `UserDefaults` wrapper. Never touch `UserDefaults.standard` in app code; tests resolve `Preferences.defaults` to a wiped side suite.
 
 ## Layout
 
-- `Macterm/App/`: `AppState` (with `AppState+…` extensions for pinned tabs, the first run, the quick terminal, desktop widgets, text files and the bell badge), `WindowState`, `WindowRegistry`, `TabCycler`, `Preferences`, `Hotkeys`, `KeyRouter`, `Responders`, `KeybindPassthrough`, `GlobalHotkeys`, `AppCommand` with `AppCommandActions` and `AppCommandMenu` (the one source of the actions that a user can invoke: the palette, the menus and Settings render from `AppCommand.allCases`), `FocusRestoration`, `Updater` (Sparkle, with its own update UI), `FirstRunSeed`, `Tutorial`, `FinderServices`, `OpenFolder`, `TextFileDefaults`, `DockMenu`, `BellBadge`, `AdaptiveIcon…`, `PasswordPromptMonitor`, `BenchmarkControl`, `PollCadence`, `RecencyStack`.
-- `Macterm/Views/`: `MainWindow`, `Sidebar…`, `SplitTreeView`, `AnimatedSplitView` with `SplitLayout`, `TerminalPane`, `TerminalSurface`, `PaneDragDrop`, `CommandPalette`, `TabSwitcherOverlay`, `QuickTerminal`, `DesktopWidgetWindows`, `SurfaceIncubator`, `QuitConfirmation`, `RemoteServerConsent`, `Toast`, `PasswordBubble`, `WindowAppearance`. `Terminal/` has `GhosttyTerminalNSView`, `PaneSurface` with `SurfaceRegistry`, and what the pane view needs.
-- `Macterm/Ghostty/`: `GhosttyApp` (init, config, tick), `GhosttyCallbacks`, `ThemeResolver`, `Theme` (the colors of the terminal and the window frame), `AdaptiveTerminalBackground`, `AdaptiveTerminalChrome`.
-- `Macterm/Model/`: `ModelMirror` (with `TerminalTab` and `SplitBranch`), `ModelWriter`, `ModelConversion`, `SplitNode`, `Pane`, `Project`, `ProjectPath`, `PinnedTabs`, `ScratchTabs`, `DesktopWidget`, `ForegroundSample`, `TerminalExecutionState`, `CopyMode`, `OutputExplanation`, `PasswordPrompt`, `FileLink`, `TextFileEditor`.
-- `Macterm/Memory/`: Project Insights.
-- `Macterm/Persistence/`: `GUIStateStore`, `V1TabsFile` (v1's file, read by the import), `ProjectStore`, `LayoutFileService`, `ProjectFileStore`, the layout files, `PinnedLayoutStore`, `WidgetLayoutStore`, `PasswordStore`.
-- `Macterm/System/`: `ProcessInspector`, `SSHWrapper`, `OnDeviceModel`, `ProcessRunner` and other wrappers of system services.
-- `Macterm/Config/`: `MactermConfig`, `MactermConfigFile`, `GhosttyConfigSource` and the readers of single ghostty keys.
-- `Macterm/Settings/`: the Settings panes.
-- `Macterm/Server/`: the client of a server (`ServerEndpoint`, `PaneSession`), and the local server.
-- `Macterm/Remote/`: remote projects: `RemoteHosts`, `RemoteHost`, `RemoteServers`, `SSHConnections`, `SSHPrompt`, `LoginUI`, `HostCommands`.
-- `Macterm/Protocol/`: the v2 protocol (`MessagePack`, `ProtocolFrame`, the generated `MactermProtocol`).
-- `Macterm/Link/`: the packet layer of the roaming link.
-- `Macterm/Control/`: the app actions that the server relays to the app.
-- `Macterm/Intents/`: App Intents.
-- `Macterm/Palette/`: the palette engine, its screens (`Scopes/`) and extensions (`Custom/`).
-- `Macterm/Search/`: the search engine.
-- `IconRenderer/`: `macterm-icon-renderer`, the adaptive icon's helper.
-- `server/`: the session server and the `macterm` CLI in one Zig binary (`Contents/Resources/bin/macterm`), and the host scripts in `server/host/`.
-- `extensions/`: the extensions that users install from Settings.
-- `scripts/`: setup, build, release, the e2e suite and the benchmarks.
-- The user docs are in the `macterm/website` repository. `.github/AGENTS.md` says how a feature and its docs PR go together.
+- `Macterm/App/`: `AppState` (+ `AppState+…` extensions), `WindowState`, `WindowRegistry`, `TabCycler`, `Preferences`, `Hotkeys`, `KeyRouter`, `Responders`, `KeybindPassthrough`, `GlobalHotkeys`, `AppCommand` (`AppCommandActions`, `AppCommandMenu`, rendered from `AppCommand.allCases`), `FocusRestoration`, `Updater` (Sparkle), `FirstRunSeed`, `Tutorial`, `FinderServices`, `OpenFolder`, `TextFileDefaults`, `DockMenu`, `BellBadge`, `AdaptiveIcon…`, `PasswordPromptMonitor`, `BenchmarkControl`, `PollCadence`, `RecencyStack`.
+- `Macterm/Views/`: `MainWindow`, `Sidebar…`, `SplitTreeView`, `AnimatedSplitView` (`SplitLayout`), `TerminalPane`, `TerminalSurface`, `PaneDragDrop`, `CommandPalette`, `TabSwitcherOverlay`, `QuickTerminal`, `DesktopWidgetWindows`, `SurfaceIncubator`, `QuitConfirmation`, `RemoteServerConsent`, `Toast`, `PasswordBubble`, `WindowAppearance`. `Terminal/` contains `GhosttyTerminalNSView`, `PaneSurface`, `SurfaceRegistry` and pane view helpers.
+- `Macterm/Ghostty/`: `GhosttyApp`, `GhosttyCallbacks`, `ThemeResolver`, `Theme`, `AdaptiveTerminalBackground`, `AdaptiveTerminalChrome`.
+- `Macterm/Model/`: `ModelMirror` (`TerminalTab`, `SplitBranch`), `ModelWriter`, `ModelConversion`, `SplitNode`, `Pane`, `Project`, `ProjectPath`, `PinnedTabs`, `ScratchTabs`, `DesktopWidget`, `ForegroundSample`, `TerminalExecutionState`, `CopyMode`, `OutputExplanation`, `PasswordPrompt`, `FileLink`, `TextFileEditor`.
+- `Macterm/Persistence/`: `GUIStateStore`, `V1TabsFile` (import-only), `ProjectStore`, `LayoutFileService`, `ProjectFileStore`, `PinnedLayoutStore`, `WidgetLayoutStore`, `PasswordStore`.
+- `Macterm/System/`: `ProcessInspector`, `SSHWrapper`, `OnDeviceModel`, `ProcessRunner` and system wrappers.
+- `Macterm/Config/`: `MactermConfig`, `MactermConfigFile`, `GhosttyConfigSource` and ghostty key readers.
+- `Macterm/Server/`: `ServerEndpoint`, `PaneSession` and local server client.
+- `Macterm/Remote/`: `RemoteHosts`, `RemoteHost`, `RemoteServers`, `SSHConnections`, `SSHPrompt`, `LoginUI`, `HostCommands`.
+- `Macterm/Protocol/`: `MessagePack`, `ProtocolFrame`, generated `MactermProtocol`.
+- `Macterm/Link/`: roaming link packet layer.
+- `Macterm/Palette/`: palette engine, `Scopes/` and `Custom/` extensions.
+- `IconRenderer/`: `macterm-icon-renderer` adaptive icon helper.
+- `server/`: session server + `macterm` CLI in one Zig binary (`Contents/Resources/bin/macterm`) and `server/host/` scripts.
+- `extensions/`: user-installable Settings extensions.
+- `Macterm/{Memory,Settings,Control,Intents,Search}/` and `scripts/`: see Area files above.
+- User docs live in `macterm/website` (see `.github/AGENTS.md` for pairing feature and docs PRs).
 
 ## Tests
 
-- Unit tests are in `MactermTests/`, one `XxxTests.swift` for each production type (see `MactermTests/AGENTS.md`).
-- The e2e suite is `scripts/e2e/`, the release smoke is `scripts/older-macos-smoke.sh`, and the session benchmark is `scripts/session_bench.py` (see `scripts/AGENTS.md`). CI runs them; `.github/AGENTS.md` has the checks.
-- The server tests are `server/test/*.bats` and the Zig tests (see `server/AGENTS.md`).
+- Unit tests: `MactermTests/`, one `XxxTests.swift` per production type (`MactermTests/AGENTS.md`).
+- E2E, smoke and benchmarks: `scripts/e2e/`, `scripts/older-macos-smoke.sh`, `scripts/session_bench.py` (`scripts/AGENTS.md`, CI checks in `.github/AGENTS.md`).
+- Server tests: `server/test/*.bats` and Zig tests (`server/AGENTS.md`).
 
 ## Conventions
 
 ### Writing style
 
-- **Write all text that you generate in ASD-STE100 style** (Simplified Technical English). This includes documentation, the website, README and CONTRIBUTING, Settings text, CLI output, error messages, code comments, commit messages and PR descriptions.
-- Use the `asd-ste100` skill (https://github.com/danyuchn/asd-ste100-skill, MIT, kept in `.claude/skills/asd-ste100/`). Run its linter on the Markdown that you write: `python3 .claude/skills/asd-ste100/scripts/ste-lint.py <file>`.
-- Use **Strict** mode for procedures, error messages, CLI output, Settings captions and agent skills. Use **STE-flavored** mode for README, docs prose and PR text.
-- Follow `WRITING.md` for Macterm terms and the words to use. It is the project glossary.
-- The skill has no copy of the official dictionary of ASD. It checks sentence structure, not approved words. Do not claim that text complies with the dictionary.
-- Keep every fact, condition and hedge. Do not change a product term, a command, a key name, a file path or a code identifier to make a sentence simpler.
+- **Write all generated text in ASD-STE100 style** (docs, website, README, CONTRIBUTING, Settings text, CLI output, errors, comments, commits, PRs).
+- Use `.claude/skills/asd-ste100/` and lint Markdown with `python3 .claude/skills/asd-ste100/scripts/ste-lint.py <file>`.
+- Use **Strict** mode for procedures, errors, CLI output, Settings captions and agent skills; **STE-flavored** mode for README, docs prose and PRs.
+- Follow the glossary in `WRITING.md`.
+- The linter checks sentence structure only, not the official ASD dictionary — never claim dictionary compliance.
+- Preserve all facts, conditions, hedges, product terms, commands, keys, paths and code identifiers.
 
 ### Localization
 
-The GUI text is in three String Catalogs: `Macterm/Localizable.xcstrings` (the app), `Macterm/InfoPlist.xcstrings` (the permission prompts of `Info.plist`) and `Macterm/ServicesMenu.xcstrings` (the Finder → Services item, keyed by its title after the build puts the display name in, so it has one entry for each build). The source language is English. The translations are Korean (`ko`) and Simplified Chinese (`zh-Hans`). `TRANSLATING.md` is the guide for translators, with the word table for each language.
+GUI strings live in three String Catalogs: `Macterm/Localizable.xcstrings`, `Macterm/InfoPlist.xcstrings` and `Macterm/ServicesMenu.xcstrings` (Finder → Services, keyed by display title per build). Source language is English; translations are Korean (`ko`) and Simplified Chinese (`zh-Hans`). See `TRANSLATING.md` for glossaries.
 
-- **Write a `String` that the GUI shows as `String(localized: "…")` where the code defines it.** A SwiftUI literal (`Text("…")`, `Button("…")`) is localizable as it is. `Text(someString)` is not: it shows the `String` verbatim. Write a whole sentence in one string, with interpolations. Never join localized fragments into a sentence. Add `comment:` to a short string whose meaning is not clear.
-- **A catalog keys an entry by its text, not by its comment.** One English word with two meanings ("Show" as a heading and as a button) is one entry with one translation. Give the second meaning a semantic key with the English as its value: `String(localized: "toolbar.tabSwitcher.show", defaultValue: "Show", comment: …)`. `mise run strings` prints a notice for a key with two different comments.
-- **Use `Text(verbatim:)` for text that is not language**: a path, a config key, a number, a symbol.
-- **Never compare, persist or parse a localized string.** Split the value: an English or raw value for the logic, and a localized display property. `HotkeyRegistry.isUnbound` replaced a comparison of `displayString` against "None". A raw value is an identifier. `AppCommand.Category.title` is its label.
-- **These stay English**: the CLI and the protocol, agent skills, logs, `macterm tutor`, the first-run seed, the YAML validator errors (`macterm palette list` prints them), ghostty config text, and text that Macterm types into a pane or matches against its output.
-- **Never send `error.localizedDescription` to the CLI or a log.** The bundle has translations, so Foundation localizes its own errors (Cocoa, POSIX, `DecodingError`). Use `EnglishErrorText.describe(error)`. Our own error with a localized message adopts `EnglishDescribedError` (`LayoutFileError`, `CustomPaletteError`): it defines each message one time as a `LocalizedStringResource`, and resolves it with `String(localized:)` for the GUI and `String(english:)` for the CLI. `BilingualMessage` carries a message in both forms where one value goes to an alert and to the log.
-- **The palette and Keymaps also match a command by its English title** (`AppCommand.searchAliases`, through `PaletteItem.searchAliases`), so `split` finds the row in every language. The English titles are resolved one time.
-- **xcodebuild does not update the catalog**. `mise run strings` (`scripts/strings.sh`) builds Debug, merges the `.stringsdata` of the compiler into the catalog with `xcstringstool sync`, and removes unused entries. It writes the exact format of Xcode, so a build in the IDE does not rewrite the file. It reads only the `arm64` `.stringsdata` whose source file exists, because xcodebuild keeps the output of a removed Swift file and CI restores DerivedData from older builds. CI runs `mise run strings --check --no-build` after the unit tests.
-- `LocalizationTests` requires a translation of every entry in every language of a catalog, with the placeholders of the English string. The test scheme runs in English (`language: en` in `project.yml`), because tests pin English text.
-- **Settings → General → Language** (`Preferences.appLanguage`) lists **System** and each translation (`AppLanguage.available`), each in its own name. It is Foundation's `AppleLanguages` key in Macterm's own domain, which **System Settings → General → Language & Region → Applications** also writes, so the two places always agree. Read it from the persistent domain only: the global domain also has `AppleLanguages` (the list of macOS). Foundation reads the key at launch, so a change applies at the next start.
+- **Define GUI `String` values with `String(localized: "…")`**. SwiftUI literals (`Text("…")`, `Button("…")`) localize automatically; `Text(someString)` displays verbatim. Keep each sentence in one interpolated string — never concatenate localized fragments. Add `comment:` when meaning is ambiguous.
+- **Entries are keyed by text, not comment.** When one English word has two meanings, give the second a semantic key (`String(localized: "toolbar.tabSwitcher.show", defaultValue: "Show", comment: …)`). `mise run strings` warns on mismatched comments for the same key.
+- **Use `Text(verbatim:)` for non-language text** (paths, config keys, numbers, symbols).
+- **Never compare, persist or parse localized strings.** Separate raw/English values for logic from localized display labels (e.g. `HotkeyRegistry.isUnbound`, `AppCommand.Category.title`).
+- **Keep English-only**: CLI, protocol, agent skills, logs, `macterm tutor`, first-run seed, YAML validator errors (`macterm palette list`), ghostty config text, and text typed into or matched against pane output.
+- **Never log or send `error.localizedDescription` to the CLI** (Foundation localizes its errors). Use `EnglishErrorText.describe(error)`. Custom localized errors adopt `EnglishDescribedError` (`LayoutFileError`, `CustomPaletteError`), defining each message once as `LocalizedStringResource` (`String(localized:)` for GUI, `String(english:)` for CLI). Use `BilingualMessage` when one value goes to both an alert and a log.
+- **Command search matches English titles too** (`AppCommand.searchAliases` via `PaletteItem.searchAliases`), resolved once so queries like `split` work in every language.
+- **Catalog sync**: `xcodebuild` does not update catalogs. Run `mise run strings` (`scripts/strings.sh`), which builds Debug, syncs `arm64` `.stringsdata` for existing Swift files via `xcstringstool sync`, and prunes unused entries in Xcode's exact format. CI enforces `mise run strings --check --no-build`.
+- `LocalizationTests` verifies every entry has complete translations and matching placeholders. Tests run in English (`language: en` in `project.yml`).
+- **Settings → General → Language** (`Preferences.appLanguage`) lists **System** and `AppLanguage.available` in native names. It mirrors Foundation's `AppleLanguages` in Macterm's persistent domain (never read the global domain); changes apply on next launch.
 
 ### Code style
 
-- SwiftFormat and SwiftLint are enforced. Run `mise run format`, `lint` and `test` before you commit. swiftformat owns trailing commas. Never write `static weak var` (the two tools fight).
-- Use `@MainActor @Observable` on all state classes. Do not use `@Published` or `ObservableObject`. Inject through `@Environment(AppState.self)`.
-- Use `os.Logger` only, with one `private let logger = Logger(subsystem: appBundleID, category: "TypeName")` for each file. **Every interpolation is `.public`**. View the logs with `mise run logs`.
+- SwiftFormat and SwiftLint are enforced; run `mise run format`, `lint` and `test` before committing. SwiftFormat owns trailing commas. Never write `static weak var` (the tools conflict).
+- Use `@MainActor @Observable` on all state classes, injected via `@Environment(AppState.self)`. Never use `@Published` or `ObservableObject`.
+- Use `os.Logger` only: `private let logger = Logger(subsystem: appBundleID, category: "TypeName")` per file, with `.public` on every interpolation. Stream logs with `mise run logs`.
 
 ### Commits and PRs
 
 - **Never add a `Co-Authored-By: Claude` trailer or any AI sign-off.**
-- Subject lines say why. Split independent changes into separate commits.
-- **PRs merge by squash only**. The PR title is the squash subject. If there is a conflict, merge `main` into the branch. Never rebase.
-- Edit `AGENTS.md`. `CLAUDE.md` is a symlink to it in each folder. Put a rule in the `AGENTS.md` of the folder that it is about, and keep this root file under 300 lines. Merge `main` often when you change these files.
+- Subject lines explain why. Split independent changes into separate commits.
+- **Squash merge only** (PR title is the squash subject). Resolve conflicts by merging `main`; never rebase.
+- Edit `AGENTS.md` (`CLAUDE.md` is a symlink). Put area-specific rules in their folder's `AGENTS.md` and keep this root file under 300 lines. Merge `main` often when editing these files.
 
 ### UI principles
 
-- **The GUI never shows the concept of unloading.** Macterm starts the shells of a project when a window selects it, so the user never loads or unloads a project. There is no action that stops a whole project and keeps its layout: no Unload command, menu item or Settings badge. Remove ends the sessions of a project for good. A project with a folder has its first tab from the moment it is added (`AppState.projectAdded`), so `project list` has no `loaded` field.
-- **A pane dims only when it is an unfocused split** (ghostty `unfocused-split-opacity` and `unfocused-split-fill`). No other state dims a pane: not a mirror, not a lost remote pane, not a card of the tab switcher. A dimmed sidebar row is a different thing and can stay.
-- **Use native SwiftUI and AppKit components only**. Accept a native limitation. Do not mimic the behavior. The Agent transcript can use WKWebView with static local resources and no external requests. Keep its native renderer as a fallback. The header, composer, permission cards, and attachment preview stay native.
-- **The terminal theme colors the terminal only.** App UI (the sidebar, the palette, Settings, toasts, panels, badges) uses system colors and materials: `.primary`, `.secondary`, `.tertiary`, `.quaternary`, `Color.accentColor`, `Color(nsColor: .separatorColor)`, the `.background` style and the materials. Do not read `MactermTheme` in app UI.
-- **The window frame is the one exception: the terminal background tints it** (`MactermTheme`). The frame is the title bar, the sidebar background, the strip around the panes and the split lines. With adaptive background on, the tint follows a program's own background. The light or dark look of the window comes from `window-theme` (by default, from the terminal background), never from the adaptive tint.
-- All that is drawn in the frame (text, rows, buttons, panels, icons) uses system colors.
-- **A color that is the identity of a thing is fixed, the same in every theme.** A project color tag (`ProjectColor`) and a state dot (`PaletteRowStateDot`) use system colors. An agent logo uses the vendor's own color (`AgentIcon.brandColor`).
-- Put APIs that exist only on Tahoe behind `#available(macOS 26.0, *)`. For controls, also use `WindowAppearance.glassSupported`.
-- Settings text: section headers are Title Case. Controls are in sentence case. Buttons are Title Case. `AppCommand` titles are Title Case.
-- Settings captions are of two kinds, as in System Settings:
-  - A **description** explains one control. It is the second `Text` of the control's label (`Toggle(isOn:) { Text("Title"); Text("…").settingsDescription() }`), which a grouped form draws under the title, with no divider. `settingsDescription()` sets the color, so the text dims with a disabled control, and a 2 pt top gap (`SettingsDescription.gap`). A row with no native subtitle (a slider, a custom `HStack` row) puts the text in a `VStack` with `.settingsSecondaryText()`, with the same gap added to the stack spacing.
-  - A **footnote** is about the whole section. It is a row of its own, the last row of the section (`.settingsSecondaryText()`, which a status line in a pane also uses).
-- **Controls on a row that a hover reveals change values, not the structure of the view. Never use `.onHover`.**
-  - The new-tab button of `SidebarProjectHeader` is one `isRevealed` Bool. It drives padding, opacity and hit testing. An `if/else` in the label of a hosted row tears the row's view down and resets its state.
-  - Hover comes from an `NSTrackingArea` (`RowHoverTracker`, `.activeInActiveApp`).
-- **Anything that takes mouse input over a pane needs an AppKit view**. `GhosttyTerminalNSView` wins the hit test. SwiftUI gestures over a pane therefore never see the press. `PaneDragSource` and `ResizeDragBand` are `NSViewRepresentable`s. They forward what they do not own to `viewBeneath`. `NSHostingView` swallows hit tests even with `allowsHitTesting(false)`. Override `hitTest`.
+- **No unloading concept in GUI.** Macterm starts project shells on selection; never add an Unload command, menu item or badge. Remove ends project sessions permanently. Folder projects get their first tab on creation (`AppState.projectAdded`), so `project list` has no `loaded` field.
+- **Pane dimming applies only to unfocused splits** (`unfocused-split-opacity`, `unfocused-split-fill`), never mirrors, lost remote panes or tab switcher cards. Dimmed sidebar rows are separate.
+- **Use native SwiftUI and AppKit components only.** Accept native limitations rather than mimicking them. Exception: Agent transcript may use `WKWebView` with static local resources and no external requests, keeping its native renderer as fallback; header, composer, permission cards and attachment preview stay native.
+- **Terminal theme colors only the terminal and window frame.** App UI (sidebar, palette, Settings, toasts, panels, badges, plus text/rows/buttons/icons inside the frame) uses system colors and materials (`.primary`–`.quaternary`, `Color.accentColor`, `Color(nsColor: .separatorColor)`, `.background`, materials) — never read `MactermTheme` in app UI. The window frame (title bar, sidebar background, pane strip, split lines) is tinted by the terminal background (`MactermTheme`) and follows adaptive background when enabled. Light/dark appearance comes from `window-theme` (default: terminal background), never adaptive tint.
+- **Fixed identity colors** stay invariant across themes: `ProjectColor` and `PaletteRowStateDot` use system colors; agent logos use `AgentIcon.brandColor`.
+- Gate Tahoe-only APIs with `#available(macOS 26.0, *)` and controls with `WindowAppearance.glassSupported`.
+- **Settings casing**: Title Case for section headers, buttons and `AppCommand` titles; sentence case for controls.
+- **Settings captions** (System Settings convention):
+  - **Description** (explains one control): second `Text` in the control label with `.settingsDescription()` (dims when disabled, 2 pt `SettingsDescription.gap`). Rows without native subtitles (sliders, custom `HStack`) stack with `.settingsSecondaryText()` and the same gap.
+  - **Footnote** (explains whole section): its own final row using `.settingsSecondaryText()` (also used for pane status lines).
+- **Hover-revealed row controls mutate values, never view structure. Never use `.onHover`.** Drive padding, opacity and hit testing via a single Bool (e.g. `isRevealed` in `SidebarProjectHeader`); `if/else` tears down hosted row state. Source hover from `NSTrackingArea` (`RowHoverTracker`, `.activeInActiveApp`).
+- **Mouse input over a pane requires an AppKit view.** `GhosttyTerminalNSView` wins hit testing, blocking SwiftUI gestures. `PaneDragSource` and `ResizeDragBand` are `NSViewRepresentable`s forwarding unowned events to `viewBeneath`. `NSHostingView` swallows hit tests even with `allowsHitTesting(false)` — override `hitTest`.
 
 ### Adding a new feature
 
-**A feature request starts with the question "does ghostty already do this?" The answer goes to the user before you write any code**. The config surface of libghostty is large. An implementation in Macterm of something that a ghostty key already expresses is a second answer. It disagrees with the first, and the user must find it. #393 deleted the scroll-speed slider and the whole wheel path of Macterm after someone tried `mouse-scroll-multiplier`. It also deleted two Settings controls that `tab-inherit-working-directory` and `macos-shortcuts` had answered all along. Read the config reference of ghostty and `ghostty.h` first. Then choose one of these:
+**First ask "does ghostty already do this?" and answer the user before writing code.** Check ghostty's config reference and `ghostty.h` first; never duplicate a ghostty key in Macterm Settings. Then pick one path:
 
-- **A ghostty key covers it**. Read the key live from the loaded config (see `Macterm/Config/AGENTS.md`) and add **no Settings UI**. Where the default of Macterm must be different from the default of ghostty, that departure is a line in `MactermConfig.defaultsBody`. It is never a fallback in `Preferences`. Naming the key can be the whole answer. Say so, and do not build.
-- **Ghostty can express it as a custom shader or a fork patch**. Prefer that to a reimplementation in Swift. Land it in Settings → Animations first, off by default.
-- **It is a concept of Macterm itself** (projects, tabs for each project, the sidebar, layouts, windows, the CLI, sessions). Build it here and follow *Adding a new setting*.
+- **Ghostty key exists**: Read it live from loaded config (`Macterm/Config/AGENTS.md`) with **no Settings UI**. Put Macterm-specific defaults in `MactermConfig.defaultsBody`, never `Preferences` fallbacks. If naming the key answers the request, stop there.
+- **Custom shader or fork patch fits**: Prefer that over a Swift reimplementation; add it under Settings → Animations, off by default.
+- **Macterm-specific concept** (projects, per-project tabs, sidebar, layouts, windows, CLI, sessions): Build it here and follow *Adding a new setting*.
 
-A feature that changes what a user reads in the docs also gets a docs PR in `macterm/website`, filed with the feature PR (see `.github/AGENTS.md`).
+User-visible doc changes require a paired PR in `macterm/website` (`.github/AGENTS.md`).
+
 ### Adding a new action
 
-1. Add an `AppCommand` case (a title in Title Case, a category, and a linked `HotkeyAction` if you can rebind it). The palette, the menus and Settings use it.
-2. If you can bind it, add the `HotkeyAction` to `Hotkeys.swift` with its default, **and the matching `MactermKeybind` case and label**. The picker of App Intents repeats them, and `MactermIntentsTests` fails until they match.
-3. Handle it in the right `KeyResponder` in `Responders.swift`.
-4. Add a `HotkeysTests` case for new behavior of parsing or display.
+1. Add an `AppCommand` case (Title Case title, category, optional linked `HotkeyAction`). Palette, menus and Settings render from it.
+2. If bindable, add the `HotkeyAction` and default in `Hotkeys.swift`, **plus the matching `MactermKeybind` case and label** (App Intents repeats them; `MactermIntentsTests` checks parity).
+3. Handle it in the appropriate `KeyResponder` in `Responders.swift`.
+4. Add `HotkeysTests` coverage for new parsing or display behavior.
 
 ### Adding a new setting
 
-Macterm-side settings go through `Preferences`. Settings that have the shape of ghostty (theme, font, palette) belong in the ghostty config of the user. Do not add UI for them.
+Macterm settings go through `Preferences`. Ghostty-shaped settings (theme, font, palette) stay in the user's ghostty config — add no UI for them.
 
-1. Add a `Preferences` property with a `didSet` that writes UserDefaults.
-2. Only if libghostty must be forced: add `notifyConfigChanged()` in `didSet` and a line in `MactermConfig.regenerate()`.
-3. Add UI to the matching pane in `Macterm/Settings/`. A new pane also needs a `SettingsPane` case and a line in `SettingsView.detail`.
+1. Add a `Preferences` property whose `didSet` writes `UserDefaults`.
+2. Only if libghostty must reload: call `notifyConfigChanged()` in `didSet` and update `MactermConfig.regenerate()`.
+3. Add UI in `Macterm/Settings/` (new panes also need a `SettingsPane` case and `SettingsView.detail` entry).
+
 ## Known Limitations
 
-- **Local sessions do not keep running after a restart of the Mac. Remote sessions do**. Every pane (of a project, pinned, quick terminal, widget) persists as a session of the local server. It connects again after a quit.
-- **Remote sessions need Macterm's server on the host**. Macterm installs it at the first connection, after one consent, for Linux x86_64 and aarch64 and for macOS. Any other host, and a host where the user declined, gets plain ssh shells that end with the connection. **Windows hosts are not supported.** When the attach command ends with no line of the script and not with 255, the app runs one probe (`HostCheck.windowsProbe`, `echo %OS% $env:OS`: `Windows_NT` in cmd.exe and PowerShell). If it answers, the connect fails with `Failure.windowsHost`, the log says so, and the pane shows its `Connection Lost` badge. That failure gets no plain shells, because the plain-shell command is POSIX. The probe never reads the host's error text, which is in the host's language.
-- **A remote session whose pane closed while no connection was up stays on the host.** Nothing reaps remote sessions.
-- **A second window on the same tab draws the same panes**. Its surface is blurred where the pty has the size of the other view.
-- **Adaptive background inference depends on the private renderer layout of ghostty** (BGRA8 IOSurface). It fails closed. Selections that a program renders (helix, or vim under mouse capture) remain a gap that we have not closed.
-- **Developer ID does not sign Macterm**. On first launch, you need `xattr -cr /Applications/Macterm.app`, or Homebrew. The stable self-signed certificate keeps TCC grants across updates.
-- **`macos-hidden = always` costs the menu bar**. Settings, Quit, About and Check for Updates have no route while it is on. Set the own preferences of Macterm before you switch it on.
-- **Desktop widgets are not in the widget gallery of the system**. See `Macterm/App/AGENTS.md`. They also do not take the monochrome look of the system while an app is in front.
-- **Macterm detects password prompts only where it can read the tty that prompts**. This means local panes, and remote panes whose host session reports its tty (`tty_mode`, protocol level 3). It does not see anything behind an `ssh` that you typed by hand. It does not see prompts in raw mode that draw their own `*` mask either.
+- **Local sessions do not survive Mac reboot; remote sessions do.** Every pane (project, pinned, quick terminal, widget) persists on the local server and reconnects after app quit.
+- **Remote sessions require Macterm's server on the host** (auto-installed after one consent on Linux x86_64/aarch64 and macOS). Other hosts or declined consent fall back to plain ssh shells that end on disconnect. **Windows hosts are unsupported**: on empty non-255 attach failure, `HostCheck.windowsProbe` probes for `Windows_NT` (ignoring localized error text), fails with `Failure.windowsHost`, logs it, and shows `Connection Lost` without plain-shell fallback.
+- **Remote sessions closed while disconnected stay on the host** (no remote reaper).
+- **A second window showing the same tab** blurs its surface when the pty matches the other view's size.
+- **Adaptive background inference relies on ghostty's private BGRA8 IOSurface layout** and fails closed. Program-rendered selections (e.g. helix, vim with mouse capture) remain unsupported.
+- **Not Developer ID signed**: first launch requires `xattr -cr /Applications/Macterm.app` or Homebrew. The stable self-signed certificate preserves TCC grants across updates.
+- **`macos-hidden = always` removes the menu bar** (Settings, Quit, About, Check for Updates become unreachable); configure Macterm preferences beforehand.
+- **Desktop widgets are not in the system widget gallery** (`Macterm/App/AGENTS.md`) and do not adopt system monochrome tint when an app is focused.
+- **Password prompt detection** works only where Macterm reads the prompting tty: local panes and remote panes reporting `tty_mode` (protocol level 3). It cannot see prompts behind manual `ssh` or raw-mode prompts drawing their own `*` mask.
