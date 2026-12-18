@@ -6,6 +6,11 @@ export function isAllowedLink(href: string): boolean {
 }
 
 export const markdown = new MarkdownIt({ html: false, linkify: true, typographer: false }).use(mathPlugin);
+const normalizeLink = markdown.normalizeLink.bind(markdown);
+
+// 将 Codex 的本地绝对路径交给已有的文件链接处理流程，排除以双斜杠开头的网络地址。
+markdown.normalizeLink = (href: string) =>
+  normalizeLink(href.startsWith("/") && !href.startsWith("//") ? "file://" + href : href);
 markdown.validateLink = isAllowedLink;
 
 export interface MarkdownBlock {

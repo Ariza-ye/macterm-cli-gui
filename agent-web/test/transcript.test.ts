@@ -32,6 +32,26 @@ test("raw HTML, scripts, remote images, and dangerous links remain inert", () =>
   assert.ok(html.includes("&lt;script&gt;"));
 });
 
+// 覆盖 Codex 回复里的尖括号路径、普通绝对路径和不能转成本地文件的地址。
+test("Codex absolute paths use the local file action", () => {
+  const source = [
+    "[打开 DMG 安装包（31.8 MB）](</Users/demo/build/Macterm-arm64.dmg>)",
+    "[源码](</Users/demo/项目 A/Order.swift#L10-L20>)",
+    "[文档](/tmp/Read%20Me.md)",
+    "[远端](//example.com/share) [相对路径](./README.md)",
+    "`[示例](/tmp/example.md)`",
+  ].join("\n\n");
+  const tree = renderTokens(markdown.parse(source, {}), true, "Copy", () => null);
+  const links = collectVNodes(tree).filter(node => node.props.class === "file-link");
+  assert.deepEqual(links.map(node => node.props["data-file-url"]), [
+    "file:///Users/demo/build/Macterm-arm64.dmg",
+    "file:///Users/demo/%E9%A1%B9%E7%9B%AE%20A/Order.swift#L10-L20",
+    "file:///tmp/Read%20Me.md",
+  ]);
+  assert.ok(links.every(node => node.props.href === undefined));
+  assert.equal(links[1].props.title, "/Users/demo/项目 A/Order.swift#L10-L20");
+});
+
 test("completed blocks retain their identity while an open code fence grows", () => {
   const stream = new StreamingBlocks();
   const first = stream.update("# Heading\n\nA paragraph.\n\n```swift\nlet value = 1");

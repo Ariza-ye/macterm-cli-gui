@@ -466,6 +466,13 @@ final class AgentTranscriptController: NSObject {
     static func safeOpenTarget(for url: URL) -> URL? {
         let scheme = url.scheme?.lowercased() ?? ""
         switch scheme {
+        case "":
+            // 原生 Markdown 会传入无协议的绝对路径。保留编码和行号，复用文件校验。
+            let path = url.absoluteString
+            guard path.hasPrefix("/"), !path.hasPrefix("//"),
+                  let fileURL = URL(string: "file://\(path)")
+            else { return nil }
+            return safeOpenTarget(for: fileURL)
         case "http",
              "https":
             guard case let .allow(target) = UntrustedURL(url.absoluteString).decision else { return nil }

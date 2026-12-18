@@ -31,6 +31,14 @@ struct AgentTranscriptControllerTests {
         #expect(anchoredTarget.path == plainFileTarget.path)
         #expect(anchoredTarget.fragment == nil)
 
+        // 原生渲染器传入的绝对路径与 file URL 使用相同的校验规则。
+        let localPath = try #require(URL(string: "\(javaFile.path(percentEncoded: true))#L137-L160"))
+        #expect(AgentTranscriptController.safeOpenTarget(for: localPath) == plainFileTarget)
+        let commandPath = try #require(URL(string: commandFile.path(percentEncoded: true)))
+        #expect(AgentTranscriptController.safeOpenTarget(for: commandPath) == nil)
+        let networkPath = try #require(URL(string: "//evil.example\(javaFile.path(percentEncoded: true))"))
+        #expect(AgentTranscriptController.safeOpenTarget(for: networkPath) == nil)
+
         let badFragmentURL = try #require(URL(string: "\(javaFile.absoluteString)#arbitrary"))
         #expect(AgentTranscriptController.safeOpenTarget(for: badFragmentURL) == nil)
 
